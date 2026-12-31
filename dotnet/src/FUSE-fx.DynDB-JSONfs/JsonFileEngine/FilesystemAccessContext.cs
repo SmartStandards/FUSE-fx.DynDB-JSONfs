@@ -1,78 +1,48 @@
-﻿using Newtonsoft.Json;
+using System;
+using System.Collections.Generic;
 using System.Data.ModelDescription;
-using System.IO;
-using System.Linq;
-using System.Reflection;
+using System.IO.Abstraction;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace System.Data.Fuse.JsonFileEngine {
-
-  /// <summary>
-  /// Dynamic model aware context that supplies repositories on demand.
-  /// Uses ModelReader at runtime to acquire entity schemas when needed.
-  /// </summary>
-  public class FilesystemAccessContext {
-
-    private readonly string _RootPath;
-    private readonly FilesystemRepositoryOptions _RepoOptions;
-    private readonly FilesystemIndexOptions _IndexOptions;
-    private readonly JsonSerializerSettings _JsonSettings;
+  /// <summary>Explicit schema and repository lifecycle for a logical JSON database.</summary>
+  public sealed class FilesystemAccessContext {
+    private readonly AfsVersionStorage _Storage;
     private readonly SchemaRoot _Schema;
+    private readonly string _Root;
+    private readonly string _SchemaId;
+    private readonly Dictionary<Type, object> _Repositories = new Dictionary<Type, object>();
 
-    public FilesystemAccessContext(string rootPath)
-        : this(rootPath, new FilesystemRepositoryOptions(), new FilesystemIndexOptions(), CreateDefaultJsonSettings()) {
+    /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
+    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216) {
+      if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
+      if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
+      _Storage = new AfsVersionStorage(storage, maxVersionBytes);
+      _Root = "/jsondb-" + VersionCodec.Hash(databaseName);
+      JObject snapshot = JObject.FromObject(schema);
+      _Schema = snapshot.ToObject<SchemaRoot>();
+      _SchemaId = VersionCodec.Hash(VersionCodec.Canonical(snapshot).ToString(Formatting.None));
     }
 
-    public FilesystemAccessContext(string rootPath, FilesystemRepositoryOptions repoOptions, FilesystemIndexOptions indexOptions, JsonSerializerSettings jsonSettings) {
-      if (string.IsNullOrEmpty(rootPath)) {
-        throw new ArgumentException("rootPath must not be empty");
+    /// <summary>Returns a detached copy of the active schema.</summary>
+    public SchemaRoot GetSchemaRoot() {
+      return JObject.FromObject(_Schema).ToObject<SchemaRoot>();
+    }
+
+    /// <summary>Obtains a typed repository using the FUSE schema key definition.</summary>
+    public FilesystemRepository<TEntity, TKey> Repo<TEntity, TKey>() where TEntity : class {
+      lock (_Repositories) {
+        object existing;
+        if (_Repositories.TryGetValue(typeof(TEntity), out existing)) {
+          return (FilesystemRepository<TEntity, TKey>)existing;
+        }
+        FilesystemRepository<TEntity, TKey> repository = new FilesystemRepository<TEntity, TKey>(
+          new VersionedEntityStore(_Storage, _Root + "/records-" + VersionCodec.Hash(typeof(TEntity).Name), _SchemaId),
+          this.GetSchemaRoot(), _Storage.GetOriginIdentity() + _Root + "/" + typeof(TEntity).Name);
+        _Repositories.Add(typeof(TEntity), repository);
+        return repository;
       }
-      _RootPath = rootPath;
-      _RepoOptions = repoOptions == null ? new FilesystemRepositoryOptions() : repoOptions;
-      _IndexOptions = indexOptions == null ? new FilesystemIndexOptions() : indexOptions;
-      _JsonSettings = jsonSettings == null ? CreateDefaultJsonSettings() : jsonSettings;
-      Directory.CreateDirectory(_RootPath);
-
-      // Dynamic model: discover at runtime from current AppDomain types
-      Type[] modelTypes = AppDomain.CurrentDomain.GetAssemblies()
-          .SelectMany((Assembly a) => {
-            try { return a.GetTypes(); }
-            catch { return new Type[0]; }
-          })
-          .Where((Type t) => t.IsClass && !t.IsAbstract)
-          .ToArray();
-      _Schema = ModelReader.GetSchema(modelTypes, true);
     }
-
-    /// <summary>
-    /// Get a repository for the given entity and key type. Schema is resolved lazily via ModelReader.
-    /// </summary>
-    public IRepository<TEntity, TKey> Repo<TEntity, TKey>() where TEntity : class {
-      EntitySchema entitySchema = ResolveEntitySchema(typeof(TEntity));
-      if (entitySchema == null) {
-        throw new InvalidOperationException("No EntitySchema found for type '" + typeof(TEntity).Name + "'.");
-      }
-      return new FilesystemRepository<TEntity, TKey>(_RootPath, entitySchema, _RepoOptions, _IndexOptions, _JsonSettings);
-    }
-
-    private EntitySchema ResolveEntitySchema(Type entityType) {
-      EntitySchema match = _Schema.Entities.FirstOrDefault((EntitySchema e) => e.Name == entityType.Name);
-      return match;
-    }
-
-    private static JsonSerializerSettings CreateDefaultJsonSettings() {
-
-      JsonSerializerSettings settings = new JsonSerializerSettings();
-
-      settings.Formatting = Formatting.Indented;
-      settings.NullValueHandling = NullValueHandling.Include; // Keep historic/old fields
-      settings.DateParseHandling = DateParseHandling.DateTime;
-      settings.DateTimeZoneHandling = DateTimeZoneHandling.Utc;
-      settings.MetadataPropertyHandling = MetadataPropertyHandling.ReadAhead;
-      settings.MissingMemberHandling = MissingMemberHandling.Ignore; // Keep unknown fields when merging
-     
-      return settings;
-    }
-
   }
-
 }

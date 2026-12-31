@@ -1,449 +1,294 @@
-﻿using Logging.SmartStandards;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
-using System.Data.Fuse;
-using System.Data.Fuse.JsonFileEngine.Internals;
+using System.Data.Fuse.Convenience;
+using System.Data.Fuse.LinqSupport;
 using System.Data.ModelDescription;
-using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
-using System.Text;
+using System.Runtime.CompilerServices;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace System.Data.Fuse.JsonFileEngine {
+  /// <summary>Typed FUSE adapter over immutable JSON entity versions.</summary>
+  public sealed class FilesystemRepository<TEntity, TKey> : IRepository<TEntity, TKey> where TEntity : class {
+    private readonly VersionedEntityStore _Store;
+    private readonly SchemaRoot _Schema;
+    private readonly Func<TEntity, TKey> _KeySelector;
+    private readonly string[] _Fields;
+    private readonly string[] _KeyFields;
+    private readonly string _Origin;
+    private readonly ConditionalWeakTable<TEntity, Snapshot> _Snapshots = new ConditionalWeakTable<TEntity, Snapshot>();
 
-  /// <summary>
-  /// File-backed repository using one JSON file per entity and CSV index files per index.
-  /// Designed for SMB/network filesystems with compatibility-first semantics.
-  /// </summary>
-  public class FilesystemRepository<TEntity, TKey> : IRepository<TEntity, TKey> where TEntity : class {
-    
-    private readonly string _RootPath;
-    private readonly string _EntityFolder;
-    private readonly EntitySchema _Schema;
-    private readonly FilesystemRepositoryOptions _Options;
-    private readonly FilesystemIndexOptions _IndexOptions;
-    private readonly JsonSerializerSettings _JsonSettings;
-    private readonly CsvIndexManager _IndexManager;
-    private readonly EntityAccessor _Accessor;
-    private readonly FileChangeTracker _ChangeTracker;
-    private readonly L1Cache<string, CacheEntry> _Cache;
+    private sealed class Snapshot {
+      internal readonly JObject _Data;
+      internal readonly JObject _Projection;
+      internal readonly string[] _Heads;
+      internal readonly JToken _Key;
 
-    public FilesystemRepository(string rootPath, EntitySchema schema, FilesystemRepositoryOptions options, FilesystemIndexOptions indexOptions, JsonSerializerSettings jsonSettings) {
-      if (string.IsNullOrEmpty(rootPath)) {
-        throw new ArgumentException("rootPath must not be empty");
+      /// <summary>Captures the original detached projection and causal base.</summary>
+      internal Snapshot(JObject data, JObject projection, string[] heads, JToken key) {
+        _Data = data;
+        _Projection = projection;
+        _Heads = heads;
+        _Key = key;
       }
-      if (schema == null) {
-        throw new ArgumentNullException("schema");
-      }
+    }
 
-      _RootPath = rootPath;
+    /// <summary>Creates a schema-bound repository.</summary>
+    internal FilesystemRepository(VersionedEntityStore store, SchemaRoot schema, string origin) {
+      _Store = store;
       _Schema = schema;
-      _Options = options == null ? new FilesystemRepositoryOptions() : options;
-      _IndexOptions = indexOptions == null ? new FilesystemIndexOptions() : indexOptions;
-      _JsonSettings = jsonSettings == null ? new JsonSerializerSettings() : jsonSettings;
-
-      _EntityFolder = Path.Combine(_RootPath, _Schema.Name);
-      Directory.CreateDirectory(_EntityFolder);
-
-      _Accessor = new EntityAccessor(_Schema);
-      _IndexManager = new CsvIndexManager(_EntityFolder, _Schema, _IndexOptions, _Options);
-      _ChangeTracker = new FileChangeTracker(_EntityFolder, _Options);
-      _Cache = new L1Cache<string, CacheEntry>(_Options.CacheEntityCountLimit, _Options.CacheTtlMs);
+      _Origin = origin;
+      EntitySchema entity = schema.Entities.Single((item) => item.Name == typeof(TEntity).Name);
+      _Fields = entity.Fields.Select((field) => field.Name).ToArray();
+      _KeyFields = entity.Indices.Single((index) => index.Name == entity.PrimaryKeyIndexName).MemberFieldNames;
+      _KeySelector = ConversionHelper.GetKeyExtractor<TEntity, TKey>(schema);
     }
 
-    public string GetOriginIdentity() {
-      string identity = Convert.ToBase64String(SHA1.Create().ComputeHash(Encoding.UTF8.GetBytes(_EntityFolder)));
-      return identity;
-    }
+    /// <summary>Returns the technical origin identity.</summary>
+    public string GetOriginIdentity() { return _Origin; }
 
+    /// <summary>Advertises supported operations; strict cross-key guarantees are unavailable.</summary>
     public RepositoryCapabilities GetCapabilities() {
-      RepositoryCapabilities caps = new RepositoryCapabilities();
-      caps.CanAddNewEntities = true;
-      caps.CanDeleteEntities = true;
-      caps.CanReadContent = true;
-      caps.CanUpdateContent = true;
-      caps.SupportsKeyUpdate = true;
-      caps.SupportsMassupdate = true;
-      caps.SupportsStringBasedSearchExpressions = false; // keep simple and robust
-      caps.RequiresExternalKeys = true; // per user
-      return caps;
+      return new RepositoryCapabilities {
+        CanReadContent = true, CanAddNewEntities = true, CanUpdateContent = true,
+        CanDeleteEntities = true, RequiresExternalKeys = true,
+        SupportsMassupdate = false, SupportsKeyUpdate = false,
+        SupportsStringBasedSearchExpressions = false
+      };
     }
 
-    // -----------------------------------------------------------------------------------------
-    // Queries – Refs
-    // -----------------------------------------------------------------------------------------
-    public EntityRef<TKey>[] GetEntityRefs(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
-      TEntity[] entities = GetEntities(filter, sortedBy, limit, skip);
-      EntityRef<TKey>[] refs = entities.Select((TEntity e) => new EntityRef<TKey>() { Key = _Accessor.ReadKey<TKey>(e), Label = _Accessor.ReadIdentityLabel(e) }).ToArray();
-      return refs;
+    /// <summary>Uses the shared FUSE key representation.</summary>
+    private JToken Key(TKey key) {
+      if (object.Equals(key, null)) { throw new ArgumentNullException(nameof(key)); }
+      return JToken.FromObject(key.GetKeyFieldValues());
     }
 
-    public EntityRef<TKey>[] GetEntityRefsBySearchExpression(string searchExpression, string[] sortedBy, int limit = 100, int skip = 0) {
-      throw new NotSupportedException("Search expressions are not supported by this repository. Use ExpressionTree.");
-    }
-
-    public EntityRef<TKey>[] GetEntityRefsByKey(TKey[] keysToLoad) {
-      TEntity[] entities = GetEntitiesByKey(keysToLoad);
-      EntityRef<TKey>[] refs = entities.Select((TEntity e) => new EntityRef<TKey>() { Key = _Accessor.ReadKey<TKey>(e), Label = _Accessor.ReadIdentityLabel(e) }).ToArray();
-      return refs;
-    }
-
-    // -----------------------------------------------------------------------------------------
-    // Queries – Entities
-    // -----------------------------------------------------------------------------------------
-    public TEntity[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 100, int skip = 0) {
-      IEnumerable<string> files = Directory.EnumerateFiles(_EntityFolder, "*.json", SearchOption.TopDirectoryOnly);
-      List<TEntity> acc = new List<TEntity>();
-      foreach (string file in files) {
-        CacheEntry cached = TryGetFromCache(file);
-        TEntity entity;
-        if (cached != null && cached.Entity != null) {
-          entity = (TEntity)cached.Entity;
-        }
-        else {
-          entity = ReadEntityFromFile(file);
-          PutCache(file, entity);
-        }
-        if (entity == null) {
-          continue;
-        }
-        if (ExpressionEvaluator.Matches(entity, filter)) {
-          acc.Add(entity);
-        }
+    /// <summary>Projects active schema fields only.</summary>
+    private JObject Project(JObject data) {
+      JObject result = new JObject();
+      foreach (string field in _Fields) {
+        JToken value = data[field];
+        if (value != null) { result.Add(field, value.DeepClone()); }
       }
-      IEnumerable<TEntity> seq = acc.AsEnumerable();
-      seq = SortingHelper.ApplySorting(seq, sortedBy, _Accessor);
-      if (skip > 0) { seq = seq.Skip(skip); }
-      if (limit > 0) { seq = seq.Take(limit); }
-      return seq.ToArray();
+      return result;
     }
 
-    public TEntity[] GetEntitiesBySearchExpression(string searchExpression, string[] sortedBy, int limit = 100, int skip = 0) {
-      throw new NotSupportedException("Search expressions are not supported by this repository. Use ExpressionTree.");
+    /// <summary>Serializes only active fields, with explicit null values.</summary>
+    private JObject Serialize(TEntity entity) {
+      JsonSerializer serializer = JsonSerializer.Create(new JsonSerializerSettings {
+        TypeNameHandling = TypeNameHandling.None, NullValueHandling = NullValueHandling.Include,
+        DateParseHandling = DateParseHandling.None
+      });
+      return this.Project(JObject.FromObject(entity, serializer));
     }
 
+    /// <summary>Creates a detached typed view and remembers its causal base.</summary>
+    private TEntity Materialize(JObject data, string[] heads) {
+      if (data == null) { return null; }
+      JObject projection = this.Project(data);
+      TEntity entity = projection.ToObject<TEntity>(JsonSerializer.Create(new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None }));
+      _Snapshots.Add(entity, new Snapshot((JObject)data.DeepClone(), this.Serialize(entity), heads, this.Key(_KeySelector(entity))));
+      return entity;
+    }
+
+    /// <summary>Loads a record with its currently visible causal heads.</summary>
+    private TEntity Load(TKey key) {
+      string[] heads;
+      JObject data = _Store.Read(this.Key(key), out heads);
+      return this.Materialize(data, heads);
+    }
+
+    /// <summary>Loads requested keys in caller order, including missing slots.</summary>
     public TEntity[] GetEntitiesByKey(TKey[] keysToLoad) {
-      if (keysToLoad == null) { throw new ArgumentNullException("keysToLoad"); }
-      List<TEntity> list = new List<TEntity>();
-      string[] paths = keysToLoad.Select((TKey k) => BuildEntityPathFromKey(k)).ToArray();
-      foreach (string p in paths) {
-        if (!File.Exists(p)) { continue; }
-        CacheEntry cached = TryGetFromCache(p);
-        TEntity entity;
-        if (cached != null && cached.Entity != null) {
-          entity = (TEntity)cached.Entity;
-        }
-        else {
-          entity = ReadEntityFromFile(p);
-          PutCache(p, entity);
-        }
-        if (entity != null) { list.Add(entity); }
+      return keysToLoad.Select((key) => this.Load(key)).ToArray();
+    }
+
+    /// <summary>Enumerates records and applies the shared FUSE sorting/paging functions.
+    /// Nonempty filters are rejected until the FUSE evaluator is publicly accessible.</summary>
+    public TEntity[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 500, int skip = 0) {
+      if (filter != null && (filter.Negate || !filter.MatchAll ||
+        (filter.Predicates != null && filter.Predicates.Count != 0) ||
+        (filter.SubTree != null && filter.SubTree.Count != 0))) {
+        throw new NotSupportedException("Nonempty FUSE filters require the shared evaluator integration.");
       }
-      return list.ToArray();
+      List<TEntity> entities = new List<TEntity>();
+      foreach (JObject document in _Store.ReadAll()) {
+        TEntity entity = this.Project(document).ToObject<TEntity>();
+        entities.Add(this.Load(_KeySelector(entity)));
+      }
+      return entities.Where((entity) => entity != null).AsQueryable().ApplySorting(sortedBy).ApplyPaging(limit, skip).ToArray();
     }
 
-    // -----------------------------------------------------------------------------------------
-    // Queries – Fields
-    // -----------------------------------------------------------------------------------------
-    public Dictionary<string, object>[] GetEntityFields(ExpressionTree filter, string[] includedFieldNames, string[] sortedBy, int limit = 100, int skip = 0) {
-      TEntity[] entities = GetEntities(filter, sortedBy, limit, skip);
-      return entities.Select((TEntity e) => _Accessor.Project(e, includedFieldNames)).ToArray();
+    /// <summary>Creates a FUSE entity reference.</summary>
+    private EntityRef<TKey> Reference(TEntity entity) {
+      if (entity == null) { return null; }
+      return new EntityRef<TKey>(_KeySelector(entity), ConversionHelper.GetLabel(entity, _Schema));
     }
 
-    public Dictionary<string, object>[] GetEntityFieldsBySearchExpression(string searchExpression, string[] includedFieldNames, string[] sortedBy, int limit = 100, int skip = 0) {
-      throw new NotSupportedException("Search expressions are not supported by this repository. Use ExpressionTree.");
+    /// <summary>Projects requested active fields.</summary>
+    private Dictionary<string, object> Fields(TEntity entity, string[] names) {
+      if (entity == null) { return null; }
+      JObject data = this.Serialize(entity);
+      Dictionary<string, object> fields = new Dictionary<string, object>();
+      foreach (string name in names) {
+        if (!_Fields.Contains(name)) { throw new ArgumentException("Unknown active field: " + name); }
+        JToken value = data[name];
+        fields.Add(name, value == null ? null : value.ToObject<object>());
+      }
+      return fields;
     }
 
+    /// <summary>Queries entity references.</summary>
+    public EntityRef<TKey>[] GetEntityRefs(ExpressionTree filter, string[] sortedBy, int limit = 500, int skip = 0) {
+      return this.GetEntities(filter, sortedBy, limit, skip).Select((entity) => this.Reference(entity)).ToArray();
+    }
+
+    /// <summary>Loads entity references in key order.</summary>
+    public EntityRef<TKey>[] GetEntityRefsByKey(TKey[] keysToLoad) {
+      return this.GetEntitiesByKey(keysToLoad).Select((entity) => this.Reference(entity)).ToArray();
+    }
+
+    /// <summary>Queries active field projections.</summary>
+    public Dictionary<string, object>[] GetEntityFields(ExpressionTree filter, string[] includedFieldNames, string[] sortedBy, int limit = 500, int skip = 0) {
+      return this.GetEntities(filter, sortedBy, limit, skip).Select((entity) => this.Fields(entity, includedFieldNames)).ToArray();
+    }
+
+    /// <summary>Loads active field projections in key order.</summary>
     public Dictionary<string, object>[] GetEntityFieldsByKey(TKey[] keysToLoad, string[] includedFieldNames) {
-      TEntity[] entities = GetEntitiesByKey(keysToLoad);
-      return entities.Select((TEntity e) => _Accessor.Project(e, includedFieldNames)).ToArray();
+      return this.GetEntitiesByKey(keysToLoad).Select((entity) => this.Fields(entity, includedFieldNames)).ToArray();
     }
 
-    // -----------------------------------------------------------------------------------------
-    // Counts / Contains
-    // -----------------------------------------------------------------------------------------
-    public int CountAll() {
-      int count = Directory.EnumerateFiles(_EntityFolder, "*.json", SearchOption.TopDirectoryOnly).Count();
-      return count;
-    }
-    public int Count(ExpressionTree filter) {
-      if (filter == null) { return CountAll(); }
-      int matches = GetEntities(filter, new string[0], int.MaxValue, 0).Length;
-      return matches;
-    }
-    public int CountBySearchExpression(string searchExpression) {
-      throw new NotSupportedException("Search expressions are not supported by this repository. Use ExpressionTree.");
-    }
-    public bool ContainsKey(TKey key) {
-      string path = BuildEntityPathFromKey(key);
-      return File.Exists(path);
-    }
+    /// <summary>Counts visible live records.</summary>
+    public int CountAll() { return this.Count(null); }
 
-    // -----------------------------------------------------------------------------------------
-    // Mutations – AddOrUpdate / TryUpdate / Massupdate / Delete / Key update
-    // -----------------------------------------------------------------------------------------
-    public Dictionary<string, object> AddOrUpdateEntityFields(Dictionary<string, object> fields) {
-      if (fields == null) { throw new ArgumentNullException("fields"); }
-      // Merge semantics: keep unknown/old values; overwrite only provided fields
-      TKey key = _Accessor.ReadKeyFromFields<TKey>(fields);
-      bool hasKey = !EqualityComparer<TKey>.Default.Equals(key, default(TKey));
-      if (!hasKey && GetCapabilities().RequiresExternalKeys) {
-        return null;
-      }
-      TEntity entity = default(TEntity);
-      if (hasKey && ContainsKey(key)) {
-        entity = ReadEntityFromFile(BuildEntityPathFromKey(key));
-        if (entity == null) { return null; }
-        _Accessor.ApplyFields(entity, fields, true);
-      }
-      else {
-        entity = _Accessor.Instantiate<TEntity>(fields);
-      }
-      TEntity written = AddOrUpdateEntity(entity);
-      if (written == null) { return null; }
-      Dictionary<string, object> diff = _Accessor.Diff(written, fields);
-      return diff;
-    }
+    /// <summary>Counts matching records.</summary>
+    public int Count(ExpressionTree filter) { return this.GetEntities(filter, new string[0], int.MaxValue, 0).Length; }
 
-    public TEntity AddOrUpdateEntity(TEntity entity) {
-      if (entity == null) { throw new ArgumentNullException("entity"); }
-      TKey key = _Accessor.ReadKey<TKey>(entity);
-      bool hasKey = !EqualityComparer<TKey>.Default.Equals(key, default(TKey));
-      if (!hasKey && GetCapabilities().RequiresExternalKeys) {
-        return null;
-      }
-      string path = BuildEntityPathFromKey(key);
-      Retry.Run(_Options, () => WriteEntityAtomically(path, entity));
-      PutCache(path, entity);
-      _IndexManager.UpsertEntity<TEntity, TKey>(entity, _Accessor);
-      return entity;
-    }
+    /// <summary>Checks whether a live record is currently visible.</summary>
+    public bool ContainsKey(TKey key) { return this.Load(key) != null; }
 
-    public Dictionary<string, object> TryUpdateEntityFields(Dictionary<string, object> fields) {
-      if (fields == null) { throw new ArgumentNullException("fields"); }
-      TKey key = _Accessor.ReadKeyFromFields<TKey>(fields);
-      if (EqualityComparer<TKey>.Default.Equals(key, default(TKey))) {
-        throw new InvalidOperationException("Key fields missing for TryUpdateEntityFields().");
-      }
-      string path = BuildEntityPathFromKey(key);
-      if (!File.Exists(path)) { return null; }
-      TEntity current = ReadEntityFromFile(path);
-      if (current == null) { return null; }
-      _Accessor.ApplyFields(current, fields, true);
-      Retry.Run(_Options, () => WriteEntityAtomically(path, current));
-      PutCache(path, current);
-      _IndexManager.UpsertEntity<TEntity, TKey>(current, _Accessor);
-      Dictionary<string, object> diff = _Accessor.Diff(current, fields);
-      return diff;
-    }
-
-    public TEntity TryUpdateEntity(TEntity entity) {
-      if (entity == null) { throw new ArgumentNullException("entity"); }
-      TKey key = _Accessor.ReadKey<TKey>(entity);
-      if (EqualityComparer<TKey>.Default.Equals(key, default(TKey))) {
-        throw new InvalidOperationException("Key fields missing for TryUpdateEntity().");
-      }
-      string path = BuildEntityPathFromKey(key);
-      if (!File.Exists(path)) { return null; }
-      Retry.Run(_Options, () => WriteEntityAtomically(path, entity));
-      PutCache(path, entity);
-      _IndexManager.UpsertEntity<TEntity, TKey>(entity, _Accessor);
-      return entity;
-    }
-
+    /// <summary>Publishes a new record if no prior visible version exists.
+    /// Concurrent creates can still conflict; this is not a global uniqueness guarantee.</summary>
     public TKey TryAddEntity(TEntity entity) {
-      if (entity == null) { throw new ArgumentNullException("entity"); }
-      TKey key = _Accessor.ReadKey<TKey>(entity);
-      if (EqualityComparer<TKey>.Default.Equals(key, default(TKey)) && GetCapabilities().RequiresExternalKeys) {
-        return default(TKey);
-      }
-      string path = BuildEntityPathFromKey(key);
-      if (File.Exists(path)) { return default(TKey); }
-      Retry.Run(_Options, () => WriteEntityAtomically(path, entity));
-      PutCache(path, entity);
-      _IndexManager.UpsertEntity<TEntity, TKey>(entity, _Accessor);
+      TKey key = _KeySelector(entity);
+      string[] heads;
+      JToken keyToken = this.Key(key);
+      _Store.Read(keyToken, out heads);
+      if (heads.Length != 0) { return default(TKey); }
+      _Store.Publish(keyToken, null, this.Serialize(entity), heads);
       return key;
     }
 
-    public TKey[] MassupdateByKeys(TKey[] keysToUpdate, Dictionary<string, object> fields) {
-      if (keysToUpdate == null) { throw new ArgumentNullException("keysToUpdate"); }
-      if (fields == null) { throw new ArgumentNullException("fields"); }
-      if (_Accessor.KeyFieldsOverlap(fields)) {
-        throw new InvalidOperationException("Fields contain key members. Massupdate is not allowed to touch keys.");
+    /// <summary>Publishes changes against the tracked base or an explicit blind active-field replacement.</summary>
+    private TEntity Update(TEntity entity, bool allowCreate) {
+      TKey key = _KeySelector(entity);
+      JToken keyToken = this.Key(key);
+      JObject proposed = this.Serialize(entity);
+      Snapshot snapshot;
+      JObject original;
+      JObject merged;
+      string[] heads;
+      if (_Snapshots.TryGetValue(entity, out snapshot)) {
+        if (!JToken.DeepEquals(snapshot._Key, keyToken)) { throw new InvalidOperationException("Key changes are not supported."); }
+        original = snapshot._Data;
+        heads = snapshot._Heads;
+        merged = (JObject)original.DeepClone();
+        foreach (JProperty property in proposed.Properties()) {
+          if (!JToken.DeepEquals(property.Value, snapshot._Projection[property.Name])) {
+            merged[property.Name] = property.Value.DeepClone();
+          }
+        }
+      } else {
+        original = _Store.Read(keyToken, out heads);
+        if (original == null && (!allowCreate || heads.Length != 0)) { return null; }
+        merged = new JObject();
+        if (original != null) { merged = (JObject)original.DeepClone(); }
+        foreach (JProperty property in proposed.Properties()) {
+          merged[property.Name] = property.Value.DeepClone();
+        }
       }
-      List<TKey> updated = new List<TKey>();
-      foreach (TKey key in keysToUpdate) {
-        string path = BuildEntityPathFromKey(key);
-        if (!File.Exists(path)) { continue; }
-        TEntity e = ReadEntityFromFile(path);
-        if (e == null) { continue; }
-        _Accessor.ApplyFields(e, fields, true);
-        Retry.Run(_Options, () => WriteEntityAtomically(path, e));
-        PutCache(path, e);
-        _IndexManager.UpsertEntity<TEntity, TKey>(e, _Accessor);
-        updated.Add(key);
-      }
-      return updated.ToArray();
+      _Store.Publish(keyToken, original, merged, heads);
+      return this.Load(key);
     }
 
-    public TKey[] Massupdate(ExpressionTree filter, Dictionary<string, object> fields) {
-      if (fields == null) { throw new ArgumentNullException("fields"); }
-      if (_Accessor.KeyFieldsOverlap(fields)) {
-        throw new InvalidOperationException("Fields contain key members. Massupdate is not allowed to touch keys.");
+    /// <summary>Publishes a full entity update or creates a new record.</summary>
+    public TEntity AddOrUpdateEntity(TEntity entity) { return this.Update(entity, true); }
+
+    /// <summary>Publishes an update without creating a missing record.</summary>
+    public TEntity TryUpdateEntity(TEntity entity) { return this.Update(entity, false); }
+
+    /// <summary>Applies an explicit field patch while retaining inactive fields.</summary>
+    private Dictionary<string, object> Patch(Dictionary<string, object> fields, bool allowCreate) {
+      foreach (string name in fields.Keys) {
+        if (!_Fields.Contains(name)) { throw new ArgumentException("Unknown active field: " + name); }
       }
-      TEntity[] entities = GetEntities(filter, new string[0], int.MaxValue, 0);
-      List<TKey> updated = new List<TKey>();
-      foreach (TEntity e in entities) {
-        TKey key = _Accessor.ReadKey<TKey>(e);
-        string path = BuildEntityPathFromKey(key);
-        _Accessor.ApplyFields(e, fields, true);
-        Retry.Run(_Options, () => WriteEntityAtomically(path, e));
-        PutCache(path, e);
-        _IndexManager.UpsertEntity<TEntity, TKey>(e, _Accessor);
-        updated.Add(key);
+      if (_KeyFields.Any((name) => !fields.ContainsKey(name))) {
+        if (allowCreate) { return null; }
+        throw new ArgumentException("Key fields required.");
       }
-      return updated.ToArray();
+      JObject patch = JObject.FromObject(fields);
+      TEntity keyEntity = patch.ToObject<TEntity>();
+      TKey key = _KeySelector(keyEntity);
+      JToken keyToken = this.Key(key);
+      string[] heads;
+      JObject original = _Store.Read(keyToken, out heads);
+      if (original == null && (!allowCreate || heads.Length != 0)) { return null; }
+      JObject merged = new JObject();
+      if (original != null) { merged = (JObject)original.DeepClone(); }
+      foreach (JProperty property in patch.Properties()) { merged[property.Name] = property.Value.DeepClone(); }
+      TEntity typed = this.Project(merged).ToObject<TEntity>();
+      if (!JToken.DeepEquals(this.Key(_KeySelector(typed)), keyToken)) { throw new InvalidOperationException("Patch changes record identity."); }
+      // Normalize supplied active fields only, preserving absent and hidden fields.
+      JObject normalized = this.Serialize(typed);
+      foreach (JProperty property in patch.Properties()) {
+        merged[property.Name] = normalized[property.Name].DeepClone();
+      }
+      _Store.Publish(keyToken, original, merged, heads);
+      Dictionary<string, object> difference = new Dictionary<string, object>();
+      foreach (JProperty property in normalized.Properties()) {
+        if (!JToken.DeepEquals(property.Value, patch[property.Name])) {
+          difference.Add(property.Name, property.Value.ToObject<object>());
+        }
+      }
+      return difference;
     }
 
-    public TKey[] MassupdateBySearchExpression(string searchExpression, Dictionary<string, object> fields) {
-      throw new NotSupportedException("Search expressions are not supported by this repository. Use ExpressionTree.");
-    }
+    /// <summary>Upserts explicit fields.</summary>
+    public Dictionary<string, object> AddOrUpdateEntityFields(Dictionary<string, object> fields) { return this.Patch(fields, true); }
 
+    /// <summary>Updates explicit fields on an existing record.</summary>
+    public Dictionary<string, object> TryUpdateEntityFields(Dictionary<string, object> fields) { return this.Patch(fields, false); }
+
+    /// <summary>Publishes tombstones without physically deleting history.</summary>
     public TKey[] TryDeleteEntities(TKey[] keysToDelete) {
-      if (keysToDelete == null) { throw new ArgumentNullException("keysToDelete"); }
       List<TKey> deleted = new List<TKey>();
       foreach (TKey key in keysToDelete) {
-        string path = BuildEntityPathFromKey(key);
-        if (!File.Exists(path)) { continue; }
-        Retry.Run(_Options, () => {
-          // conflict-safe delete: move to .deleted first
-          string trash = path + ".deleted";
-          if (File.Exists(trash)) { File.Delete(trash); }
-          File.Move(path, trash);
-          File.Delete(trash);
-        });
-        RemoveCache(path);
-        _IndexManager.DeleteByKey(key, _Accessor);
+        string[] heads;
+        JToken keyToken = this.Key(key);
+        JObject data = _Store.Read(keyToken, out heads);
+        if (data == null) { continue; }
+        _Store.Publish(keyToken, data, null, heads);
         deleted.Add(key);
       }
       return deleted.ToArray();
     }
 
-    public bool TryUpdateKey(TKey currentKey, TKey newKey) {
-      string src = BuildEntityPathFromKey(currentKey);
-      if (!File.Exists(src)) { return false; }
-      string dst = BuildEntityPathFromKey(newKey);
-      if (File.Exists(dst)) { return false; }
-      Retry.Run(_Options, () => {
-        string tmp = dst + ".tmp";
-        File.Move(src, tmp);
-        File.Move(tmp, dst);
-      });
-      RemoveCache(src);
-      TEntity entity = ReadEntityFromFile(dst);
-      if (entity != null) {
-        _IndexManager.DeleteByKey(currentKey, _Accessor);
-        _IndexManager.UpsertEntity<TEntity, TKey>(entity, _Accessor);
-      }
-      return true;
-    }
-
-    private string BuildEntityPathFromKey(TKey key) {
-      string[] parts = _Accessor.RenderKeyParts(key);
-      string fileSafe = FileNameEncoder.Encode(parts);
-      string path = Path.Combine(_EntityFolder, fileSafe + ".json");
-      return path;
-    }
-
-    private TEntity ReadEntityFromFile(string path) {
-      try {
-        string json = File.ReadAllText(path, Encoding.UTF8);
-        JObject jo = JObject.Parse(json);
-        // preserve old fields: no stripping
-        TEntity e = jo.ToObject<TEntity>(JsonSerializer.Create(_JsonSettings));
-        return e;
-      }
-      catch (IOException io) { DevLogger.LogError(io); return null; }
-      catch (UnauthorizedAccessException ua) { DevLogger.LogError(ua); return null; }
-      catch (JsonException jx) { DevLogger.LogError(jx); return null; }
-    }
-
-    private void WriteEntityAtomically(string path, TEntity entity) {
-      string dir = Path.GetDirectoryName(path);
-      Directory.CreateDirectory(dir);
-      string tmp = path + ".tmp";
-      string conflict = path + ".conflict-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss");
-
-      // Create merged JSON object that preserves unknown/legacy fields from existing file.
-      JObject merged;
-      JObject newObj = JObject.FromObject(entity, JsonSerializer.Create(_JsonSettings));
-      if (File.Exists(path)) {
-        try { File.Copy(path, conflict + ".json", true); }
-        catch (Exception) { }
-        try {
-          string oldJson = File.ReadAllText(path, Encoding.UTF8);
-          JObject oldObj = JObject.Parse(oldJson);
-          JsonMergeSettings ms = new JsonMergeSettings();
-          ms.MergeArrayHandling = MergeArrayHandling.Replace;
-          ms.MergeNullValueHandling = MergeNullValueHandling.Merge;
-          oldObj.Merge(newObj, ms); // overwrite only provided (new) fields, keep others
-          merged = oldObj;
-        }
-        catch (Exception ex) {
-          DevLogger.LogTrace(0, 99999, "Merge fallback due to read/parse issue: " + ex.Message);
-          merged = newObj; // fallback: write just the new object
-        }
-      }
-      else {
-        merged = newObj;
-      }
-
-      string json = merged.ToString(Formatting.Indented);
-      using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) {
-        byte[] data = Encoding.UTF8.GetBytes(json);
-        fs.Write(data, 0, data.Length);
-        fs.Flush(true); // compatibility-first (SMB-friendly)
-      }
-      if (File.Exists(path)) { File.Delete(path); }
-      File.Move(tmp, path);
-    }
-
-    // -----------------------------------------------------------------------------------------
-    // Cache & change tracking
-    // -----------------------------------------------------------------------------------------
-    private CacheEntry TryGetFromCache(string path) {
-      FileChangeInfo ch = _ChangeTracker.Get(path);
-      CacheEntry entry;
-      if (_Cache.TryGet(path, out entry)) {
-        if (entry.LastWriteTicks == ch.LastWriteTicks && entry.Length == ch.Length) {
-          return entry;
-        }
-        else {
-          RemoveCache(path);
-        }
-      }
-      return null;
-    }
-    private void PutCache(string path, TEntity entity) {
-      FileChangeInfo ch = _ChangeTracker.Get(path);
-      CacheEntry entry = new CacheEntry();
-      entry.Entity = entity;
-      entry.LastWriteTicks = ch.LastWriteTicks;
-      entry.Length = ch.Length;
-      _Cache.Put(path, entry);
-    }
-    private void RemoveCache(string path) {
-      _Cache.Remove(path);
-    }
-
-    private class CacheEntry {
-      public object Entity { get; set; }
-      public long LastWriteTicks { get; set; }
-      public long Length { get; set; }
-    }
-
+    /// <summary>Cross-key migration is deliberately unsupported.</summary>
+    public bool TryUpdateKey(TKey currentKey, TKey newKey) { throw new NotSupportedException(); }
+    /// <summary>Bulk mutations require a later partial-outcome protocol.</summary>
+    public TKey[] Massupdate(ExpressionTree filter, Dictionary<string, object> fields) { throw new NotSupportedException(); }
+    /// <summary>Bulk mutations require a later partial-outcome protocol.</summary>
+    public TKey[] MassupdateByKeys(TKey[] keysToUpdate, Dictionary<string, object> fields) { throw new NotSupportedException(); }
+    /// <summary>Text search is not yet supported.</summary>
+    public TKey[] MassupdateBySearchExpression(string searchExpression, Dictionary<string, object> fields) { throw new NotSupportedException(); }
+    /// <summary>Text search is not yet supported.</summary>
+    public TEntity[] GetEntitiesBySearchExpression(string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) { throw new NotSupportedException(); }
+    /// <summary>Text search is not yet supported.</summary>
+    public EntityRef<TKey>[] GetEntityRefsBySearchExpression(string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) { throw new NotSupportedException(); }
+    /// <summary>Text search is not yet supported.</summary>
+    public Dictionary<string, object>[] GetEntityFieldsBySearchExpression(string searchExpression, string[] includedFieldNames, string[] sortedBy, int limit = 500, int skip = 0) { throw new NotSupportedException(); }
+    /// <summary>Text search is not yet supported.</summary>
+    public int CountBySearchExpression(string searchExpression) { throw new NotSupportedException(); }
   }
-
 }
