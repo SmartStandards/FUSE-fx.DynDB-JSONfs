@@ -45,3 +45,6 @@ Native entities are dictionaries (JObject accepted as detached input), with sche
 
 ## Source-build bridge
 Native CRUD increment c116308 verified: CI 53020844864 passed 14 tests on each net8/net48 and net10 build. Typed structured filtering now calls public ExpressionTreeMapper and projection calls EntityToDictionaryMapper. Active root validation currently excludes extension-field paths pending explicit schema support. NuGet 3.1.3 is required for normal builds; optional FuseSourceRoot points to a source checkout, and CI can fall back to pinned upstream 8de837d. No binary committed, no release packaging with temporary source references. New verification pending. Native dictionary evaluator remains open.
+
+## Native structured filter increment
+CI 53026005205 verified published FUSE 3.1.3 (14 tests per net8/net48, net10 build). New additive FUSE accessor overload in upstream 4fc037c enables native structured filtering through the exact existing operator/grouping builder. JSONfs uses schema scalar/nullable types and direct JObject access; no generated entity classes. Package target 3.1.4 is anticipated, not confirmed published; pinned source fallback is updated. Native sorting, text search, complex field paths, extension fields, default/missing parity and full operator coverage remain open. New structured parity test pending CI. No production certification.

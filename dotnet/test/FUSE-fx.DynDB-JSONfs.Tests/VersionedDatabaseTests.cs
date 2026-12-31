@@ -278,6 +278,26 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.AreEqual(1, native.CountAll(nameof(TestRecord)));
     }
 
+    /// <summary>Checks native and typed structured queries against the same immutable records.</summary>
+    [TestMethod]
+    public void NativeStructuredQueryParity() {
+      FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema());
+      FilesystemRepository<TestRecord, int> typed = context.Repo<TestRecord, int>();
+      IUniversalRepository native = context.UniversalRepo();
+      typed.TryAddEntity(new TestRecord { Id = 1, Left = "alpha" });
+      typed.TryAddEntity(new TestRecord { Id = 2, Left = "beta" });
+      typed.TryAddEntity(new TestRecord { Id = 3, Left = "Alpha" });
+      System.Linq.Expressions.Expression<Func<TestRecord, bool>> predicate =
+        (record) => record.Id > 1 && (record.Left == "ALPHA" || record.Id == 2);
+      ExpressionTree filter = System.Data.Fuse.LinqSupport.ExpressionTreeMapper.BuildTreeFromLinqExpression(predicate);
+      int[] expected = typed.GetEntities(filter, new string[0], 100, 0).Select((record) => record.Id).OrderBy((id) => id).ToArray();
+      int[] actual = native.GetEntityFields(nameof(TestRecord), filter, new string[] { "Id" }, new string[0], 100, 0)
+        .Select((row) => (int)row["Id"]).OrderBy((id) => id).ToArray();
+      CollectionAssert.AreEqual(new int[] { 2, 3 }, expected);
+      CollectionAssert.AreEqual(expected, actual);
+      Assert.AreEqual(expected.Length, native.Count(nameof(TestRecord), filter));
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

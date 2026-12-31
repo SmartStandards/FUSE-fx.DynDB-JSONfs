@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Data.Fuse.Convenience;
 using System.Data.ModelDescription;
 using System.Linq;
+using System.Linq.Expressions;
+using System.Reflection;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -61,6 +63,31 @@ namespace System.Data.Fuse.JsonFileEngine {
         }
       }
       return token.ToObject(type, JsonSerializer.Create(new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None }));
+    }
+
+    /// <summary>Builds a typed access to a schema field for the original FUSE predicate builder.</summary>
+    internal Expression BuildFieldAccess(ParameterExpression record, string name) {
+      FieldSchema field = this.Field(name);
+      Type type;
+      if (!_ScalarTypes.TryGetValue(field.Type, out type)) {
+        throw new NotSupportedException("Unsupported native query field type: " + field.Type);
+      }
+      if (!field.Required && type.IsValueType) {
+        type = typeof(Nullable<>).MakeGenericType(type);
+      }
+      MethodInfo method = typeof(SchemaRecordMapper).GetMethod(nameof(ReadQueryValue), BindingFlags.Instance | BindingFlags.NonPublic);
+      return Expression.Convert(Expression.Call(Expression.Constant(this), method, record, Expression.Constant(name)), type);
+    }
+
+    /// <summary>Reads a schema-typed scalar without generating an entity class.</summary>
+    private object ReadQueryValue(JObject record, string name) {
+      object value = this.ConvertValue(name, record[name]);
+      FieldSchema field = this.Field(name);
+      Type type;
+      if (value == null && field.Required && _ScalarTypes.TryGetValue(field.Type, out type) && type.IsValueType) {
+        return Activator.CreateInstance(type);
+      }
+      return value;
     }
 
     /// <summary>Normalizes an incoming scalar or ordered FUSE composite key.</summary>

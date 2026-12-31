@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Data.Fuse.LinqSupport;
 using System.Runtime.CompilerServices;
 using Newtonsoft.Json.Linq;
 
@@ -76,17 +77,18 @@ namespace System.Data.Fuse.JsonFileEngine {
       return _Store.ReadAll().Length;
     }
 
-    /// <summary>Returns unfiltered rows; canonical FUSE evaluation for nonempty queries is pending upstream.</summary>
+    /// <summary>Executes canonical structured predicates directly over JSON records.</summary>
     internal KeyValuePair<JObject, string[]>[] Scan(ExpressionTree filter, string[] sortedBy, int limit, int skip) {
-      if (filter != null && (filter.Negate || (filter.Predicates != null && filter.Predicates.Count != 0) ||
-          (filter.SubTree != null && filter.SubTree.Count != 0))) {
-        throw new NotSupportedException("Native structured query requires the shared schema-driven FUSE evaluator.");
-      }
       if (sortedBy != null && sortedBy.Length != 0) {
-        throw new NotSupportedException("Native sorting requires the shared schema-driven FUSE evaluator.");
+        throw new NotSupportedException("Native sorting requires the shared schema-driven FUSE sorting helper.");
       }
-      return System.Data.Fuse.LinqSupport.RepositoryExpressionExtensions.ApplyPaging(
-        (IEnumerable<KeyValuePair<JObject, string[]>>)_Store.ReadAll(), limit, skip).ToArray();
+      IEnumerable<KeyValuePair<JObject, string[]>> rows = _Store.ReadAll();
+      if (filter != null) {
+        Func<JObject, bool> predicate = ExpressionTreeMapper.BuildLinqExpressionFromTree<JObject>(
+          filter, true, _Mapper.BuildFieldAccess).Compile();
+        rows = rows.Where((row) => predicate(row.Key));
+      }
+      return rows.ApplyPaging(limit, skip).ToArray();
     }
 
     /// <summary>Materializes native fieldbags for an unfiltered scan.</summary>
