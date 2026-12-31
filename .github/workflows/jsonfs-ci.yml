@@ -38,6 +38,11 @@ jobs:
           }
           dotnet test dotnet/test/FUSE-fx.DynDB-JSONfs.Tests.net8.0/FUSE-fx.DynDB-JSONfs.Tests.net8.0.csproj -c Release @options
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:FUSE_BUILD_MODE -eq "source") {
+            # Legacy FUSE net48 uses packages.config and vendor HintPaths.
+            nuget restore "$env:GITHUB_WORKSPACE/.fuse-source/dotnet/src/RepositoryContract.net48/packages.config" -PackagesDirectory "$env:GITHUB_WORKSPACE/.fuse-source/dotnet/vendor/nuget" -NonInteractive
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           dotnet test dotnet/test/FUSE-fx.DynDB-JSONfs.Tests.net48/FUSE-fx.DynDB-JSONfs.Tests.net48.csproj -c Release @options
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build dotnet/src/FUSE-fx.DynDB-JSONfs.net10.0/FUSE-fx.DynDB-JSONfs.net10.0.csproj -c Release @options

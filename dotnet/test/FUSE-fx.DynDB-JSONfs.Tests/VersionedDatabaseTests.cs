@@ -323,6 +323,23 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
         native.GetEntityFields(nameof(TestRecord), null, new string[] { "Id" }, sort, 2, 1).Select((row) => (int)row["Id"]).ToArray());
     }
 
+    /// <summary>Checks that warm resolved records never hide externally published versions or tombstones.</summary>
+    [TestMethod]
+    public void ResolvedCacheObservesExternalMutations() {
+      FilesystemRepository<TestRecord, int> reader = this.Open();
+      FilesystemRepository<TestRecord, int> writer = this.Open();
+      writer.TryAddEntity(new TestRecord { Id = 42, Left = "initial" });
+      Assert.AreEqual("initial", reader.GetEntitiesByKey(new int[] { 42 })[0].Left);
+      TestRecord detached = reader.GetEntitiesByKey(new int[] { 42 })[0];
+      detached.Left = "not published";
+      Assert.AreEqual("initial", reader.GetEntitiesByKey(new int[] { 42 })[0].Left);
+      writer.TryUpdateEntityFields(new Dictionary<string, object> { { "Id", 42 }, { "Left", "external" } });
+      Assert.AreEqual("external", reader.GetEntitiesByKey(new int[] { 42 })[0].Left);
+      writer.TryDeleteEntities(new int[] { 42 });
+      Assert.IsNull(reader.GetEntitiesByKey(new int[] { 42 })[0]);
+      Assert.IsNull(reader.GetEntitiesByKey(new int[] { 42 })[0]);
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

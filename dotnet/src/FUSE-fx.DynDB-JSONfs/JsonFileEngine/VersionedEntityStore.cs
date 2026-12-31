@@ -12,6 +12,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly string _Area;
     private readonly string _SchemaId;
     private readonly VersionCache _Cache;
+    private readonly ResolvedRecordCache _Resolved;
 
     /// <summary>Creates an entity-type storage scope.</summary>
     internal VersionedEntityStore(AfsVersionStorage storage, string area, string schemaId, VersionCache cache) {
@@ -19,6 +20,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       _Area = area;
       _SchemaId = schemaId;
       _Cache = cache;
+      _Resolved = new ResolvedRecordCache(1024, 16777216);
     }
 
     /// <summary>Gets the deterministic record area for a canonical key.</summary>
@@ -44,14 +46,30 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Resolves valid versions, refusing partial inventory or damaged data.</summary>
     private JObject ReadArea(string area, JToken expectedKey, out string[] heads) {
-      return VersionGraph.Resolve(this.ReadVersions(area, expectedKey), out heads);
+      string[] files = _Storage.List(area);
+      Array.Sort(files, StringComparer.Ordinal);
+      JObject cached;
+      if (_Resolved.TryRead(area, files, expectedKey, out cached, out heads)) {
+        return cached;
+      }
+      JObject[] versions = this.ReadInventory(area, expectedKey, files);
+      JObject data = VersionGraph.Resolve(versions, out heads);
+      if (versions.Length != 0) {
+        _Resolved.Remember(area, files, versions[0]["key"], data, heads);
+      }
+      return data;
     }
 
     /// <summary>Loads the immutable inventory for inspection or reconciliation.</summary>
     internal JObject[] ReadVersions(string area, JToken expectedKey) {
+      return this.ReadInventory(area, expectedKey, _Storage.List(area));
+    }
+
+    /// <summary>Validates an already obtained inventory without repeating the provider listing.</summary>
+    private JObject[] ReadInventory(string area, JToken expectedKey, string[] files) {
       List<JObject> versions = new List<JObject>();
       JToken observedKey = expectedKey;
-      foreach (string file in _Storage.List(area)) {
+      foreach (string file in files) {
         JObject version = _Cache.Read(file, _Storage);
         JToken key = version["key"];
         if (key == null || this.GetArea(key) != area || (observedKey != null && !JToken.DeepEquals(key, observedKey))) {

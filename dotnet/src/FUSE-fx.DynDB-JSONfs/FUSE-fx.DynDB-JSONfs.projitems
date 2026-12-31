@@ -13,6 +13,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\FilesystemRepository'2.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionCodec.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionCache.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\ResolvedRecordCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\EntityQueryEngine.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\SchemaRecordMapper.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\NativeEntityRepository.cs" />
