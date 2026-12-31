@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 using System.Data.ModelDescription;
 using System.IO;
 using System.IO.Abstraction;
