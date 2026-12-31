@@ -16,6 +16,8 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly string _Root;
     private readonly string _SchemaId;
     private readonly Dictionary<Type, object> _Repositories = new Dictionary<Type, object>();
+    private readonly Dictionary<string, VersionedEntityStore> _Stores = new Dictionary<string, VersionedEntityStore>(StringComparer.Ordinal);
+    private FilesystemUniversalRepository _Universal;
 
     /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
     public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432) {
@@ -49,6 +51,27 @@ namespace System.Data.Fuse.JsonFileEngine {
       return JObject.FromObject(_Schema).ToObject<SchemaRoot>();
     }
 
+    /// <summary>Returns the shared storage scope for an active schema entity.</summary>
+    internal VersionedEntityStore GetStore(string entityName) {
+      lock (_Repositories) {
+        if (!_Schema.Entities.Any((entity) => entity.Name == entityName)) { throw new ArgumentException("Unknown schema entity: " + entityName); }
+        VersionedEntityStore store;
+        if (!_Stores.TryGetValue(entityName, out store)) {
+          store = new VersionedEntityStore(_Storage, _Root + "/records-" + VersionCodec.Hash(entityName), _SchemaId, _Cache);
+          _Stores.Add(entityName, store);
+        }
+        return store;
+      }
+    }
+
+    /// <summary>Obtains the native universal repository without registering CLR types.</summary>
+    public FilesystemUniversalRepository UniversalRepo() {
+      lock (_Repositories) {
+        if (_Universal == null) { _Universal = new FilesystemUniversalRepository(this, _Storage.GetOriginIdentity() + _Root); }
+        return _Universal;
+      }
+    }
+
     /// <summary>Obtains a typed repository using the FUSE schema key definition.</summary>
     public FilesystemRepository<TEntity, TKey> Repo<TEntity, TKey>() where TEntity : class {
       lock (_Repositories) {
@@ -57,7 +80,7 @@ namespace System.Data.Fuse.JsonFileEngine {
           return (FilesystemRepository<TEntity, TKey>)existing;
         }
         FilesystemRepository<TEntity, TKey> repository = new FilesystemRepository<TEntity, TKey>(
-          new VersionedEntityStore(_Storage, _Root + "/records-" + VersionCodec.Hash(typeof(TEntity).Name), _SchemaId, _Cache),
+          this.GetStore(typeof(TEntity).Name),
           this.GetSchemaRoot(), _Storage.GetOriginIdentity() + _Root + "/" + typeof(TEntity).Name);
         _Repositories.Add(typeof(TEntity), repository);
         return repository;

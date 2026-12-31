@@ -63,7 +63,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// <summary>Uses the shared FUSE key representation.</summary>
     private JToken Key(TKey key) {
       if (object.Equals(key, null)) { throw new ArgumentNullException(nameof(key)); }
-      return JToken.FromObject(key.GetKeyFieldValues());
+      return VersionCodec.Canonical(JToken.FromObject(key.GetKeyFieldValues()));
     }
 
     /// <summary>Projects active schema fields only.</summary>

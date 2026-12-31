@@ -14,6 +14,9 @@
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionCodec.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\EntityQueryEngine.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\SchemaRecordMapper.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\NativeEntityRepository.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\FilesystemUniversalRepository.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\AfsVersionStorage.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionGraph.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionedEntityStore.cs" />

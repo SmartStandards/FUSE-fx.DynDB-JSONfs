@@ -13,3 +13,13 @@ IRepository<Trade, int> trades = context.Repo<Trade, int>();
 All writes publish immutable versions; no automatic deletion of history. Independent writers can publish concurrent intents. Reads reconcile compatible top-level edits and throw on unresolved overlap. No strict global uniqueness, transactions, automatic retention or arbitrary FUSE filtering yet. Use a new database directory; the experimental old file layout is not supported.
 
 Run the net8 test project using dotnet test. Real OneDrive and SMB qualification is pending.
+
+## Native schema-only access
+
+```csharp
+IUniversalRepository native = context.UniversalRepo();
+Dictionary<string, object>[] rows = native.GetEntityFieldsByKey(
+  "Trade", new object[] { 42 }, new string[] { "Id", "Balance" });
+```
+
+No entity CLR class or typed facade is needed. Native keyed CRUD, references and unfiltered scans are implemented; structured filters, sorting, text search and bulk updates await shared schema-driven FUSE support. Scalar schema types are explicitly supported; complex field types and full constraint semantics remain open.

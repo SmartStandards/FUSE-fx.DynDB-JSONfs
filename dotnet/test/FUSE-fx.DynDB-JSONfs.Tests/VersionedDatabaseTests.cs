@@ -214,7 +214,7 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
           repository.GetEntitiesBySearchExpression(search, sort, 1, 0).Select((item) => item.Id).ToArray());
         Assert.AreEqual(reference.CountBySearchExpression(search), repository.CountBySearchExpression(search));
       }
-      CollectionAssert.AreEqual(reference.GetEntities(null, new string[] { "^Id" }, 1, 1).Select((item) => item.Id).ToArray(),
+      CollectionAssert.AreEqual(reference.GetEntities(ExpressionTree.Empty(), new string[] { "^Id" }, 1, 1).Select((item) => item.Id).ToArray(),
         repository.GetEntities(null, new string[] { "^Id" }, 1, 1).Select((item) => item.Id).ToArray());
     }
 
@@ -228,6 +228,54 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.IsInstanceOfType(fields[1]["Id"], typeof(int));
       Assert.AreEqual(42, fields[1]["Id"]);
       Assert.AreEqual("value", fields[1]["Left"]);
+    }
+
+    /// <summary>Uses a runtime-only schema with no matching CLR entity class.</summary>
+    [TestMethod]
+    public void NativeSchemaOnlyCrud() {
+      SchemaRoot schema = new SchemaRoot {
+        Entities = new EntitySchema[] {
+          new EntitySchema {
+            Name = "RuntimeOnlyRecord", PrimaryKeyIndexName = "PK",
+            Indices = new IndexSchema[] { new IndexSchema { Name = "PK", MemberFieldNames = new string[] { "Id" } } },
+            Fields = new FieldSchema[] {
+              new FieldSchema { Name = "Id", Type = "Int32" },
+              new FieldSchema { Name = "Title", Type = "String", IdentityLabel = true }
+            }
+          }
+        }
+      };
+      IUniversalRepository repository = new FilesystemAccessContext(new AfsLocalRepository(_Root), schema).UniversalRepo();
+      CollectionAssert.AreEqual(new string[] { "RuntimeOnlyRecord" }, repository.GetEntityNames());
+      Assert.AreEqual(42, repository.TryAddEntity("RuntimeOnlyRecord", new Dictionary<string, object> { { "Id", 42 }, { "Title", "first" } }));
+      Dictionary<string, object>[] rows = repository.GetEntityFieldsByKey("RuntimeOnlyRecord", new object[] { 99, 42 }, new string[] { "Id", "Title" });
+      Assert.IsNull(rows[0]);
+      Assert.IsInstanceOfType(rows[1]["Id"], typeof(int));
+      Assert.AreEqual("first", rows[1]["Title"]);
+      repository.TryUpdateEntityFields("RuntimeOnlyRecord", new Dictionary<string, object> { { "Id", 42 }, { "Title", "second" } });
+      Assert.AreEqual("second", repository.GetEntityRefsByKey("RuntimeOnlyRecord", new object[] { 42 })[0].Label);
+      Assert.AreEqual(1, repository.CountAll("RuntimeOnlyRecord"));
+      Assert.AreEqual(1, repository.TryDeleteEntities("RuntimeOnlyRecord", new object[] { 42 }).Length);
+      Assert.IsFalse(repository.ContainsKey("RuntimeOnlyRecord", 42));
+    }
+
+    /// <summary>Typed and universal clients access one record graph and preserve disjoint tracked edits.</summary>
+    [TestMethod]
+    public void NativeTypedInteroperation() {
+      FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema());
+      FilesystemRepository<TestRecord, int> typed = context.Repo<TestRecord, int>();
+      IUniversalRepository native = context.UniversalRepo();
+      typed.TryAddEntity(new TestRecord { Id = 42, Left = "old", Right = "old" });
+      TestRecord record = typed.GetEntitiesByKey(new int[] { 42 })[0];
+      Dictionary<string, object> bag = (Dictionary<string, object>)native.GetEntitiesByKey(nameof(TestRecord), new object[] { 42 })[0];
+      record.Left = "typed";
+      bag["Right"] = "native";
+      typed.TryUpdateEntity(record);
+      native.TryUpdateEntity(nameof(TestRecord), bag);
+      TestRecord resolved = this.Open().GetEntitiesByKey(new int[] { 42 })[0];
+      Assert.AreEqual("typed", resolved.Left);
+      Assert.AreEqual("native", resolved.Right);
+      Assert.AreEqual(1, native.CountAll(nameof(TestRecord)));
     }
 
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
