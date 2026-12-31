@@ -361,6 +361,29 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.AreEqual(12, batchContext.UniversalRepo().CountAll(nameof(TestRecord)));
     }
 
+    /// <summary>Checks that negative indexed outcomes cannot hide newly matching external versions.</summary>
+    [TestMethod]
+    public void PredicateIndexInvalidatesOnExternalMutation() {
+      FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema(),
+        resolvedCacheEntries: 0, predicateIndexEntries: 32);
+      IUniversalRepository native = context.UniversalRepo();
+      FilesystemRepository<TestRecord, int> writer = this.Open();
+      writer.TryAddEntity(new TestRecord { Id = 1, Left = "missing" });
+      writer.TryAddEntity(new TestRecord { Id = 2, Left = "target" });
+      System.Linq.Expressions.Expression<Func<TestRecord, bool>> predicate = (record) => record.Left == "target";
+      ExpressionTree filter = System.Data.Fuse.LinqSupport.ExpressionTreeMapper.BuildTreeFromLinqExpression(predicate);
+      string name = nameof(TestRecord);
+      Assert.AreEqual(1, native.Count(name, filter));
+      Assert.AreEqual(1, native.Count(name, filter));
+      Assert.AreEqual(1, native.CountBySearchExpression(name, "target"));
+      writer.TryUpdateEntityFields(new Dictionary<string, object> { { "Id", 1 }, { "Left", "target" } });
+      Assert.AreEqual(2, native.Count(name, filter));
+      Assert.AreEqual(2, native.CountBySearchExpression(name, "target"));
+      writer.TryDeleteEntities(new int[] { 2 });
+      Assert.AreEqual(1, native.Count(name, filter));
+      Assert.AreEqual(1, native.CountBySearchExpression(name, "target"));
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

@@ -80,11 +80,18 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Executes canonical structured predicates directly over JSON records.</summary>
     internal KeyValuePair<JObject, string[]>[] Scan(ExpressionTree filter, string[] sortedBy, int limit, int skip) {
-      IEnumerable<KeyValuePair<JObject, string[]>> rows = _Store.ReadAll();
-      if (filter != null) {
+      IEnumerable<KeyValuePair<JObject, string[]>> rows;
+      if (filter == null) {
+        rows = _Store.ReadAll();
+      } else {
         Func<JObject, bool> predicate = ExpressionTreeMapper.BuildLinqExpressionFromTree<JObject>(
           filter, true, _Mapper.BuildFieldAccess).Compile();
-        rows = rows.Where((row) => predicate(row.Key));
+        // Culture-sensitive case conversion is part of the original FUSE semantics.
+        string identity = "filter:" + System.Globalization.CultureInfo.CurrentCulture.Name + ":" +
+          VersionCodec.Canonical(JObject.FromObject(filter, Newtonsoft.Json.JsonSerializer.Create(
+            new Newtonsoft.Json.JsonSerializerSettings { TypeNameHandling = Newtonsoft.Json.TypeNameHandling.None })))
+          .ToString(Newtonsoft.Json.Formatting.None);
+        rows = _Store.ReadMatching(VersionCodec.Hash(identity), predicate);
       }
       return this.OrderAndPage(rows, sortedBy, limit, skip);
     }
@@ -121,7 +128,8 @@ namespace System.Data.Fuse.JsonFileEngine {
     internal KeyValuePair<JObject, string[]>[] Search(string text, string[] sortedBy, int limit, int skip) {
       Func<JObject, bool> predicate = TextualSearchExpressionHelper.BuildSearchExpression<JObject>(
         text, _Mapper.SearchFields(), _Mapper.BuildFieldAccess).Compile();
-      return this.OrderAndPage(_Store.ReadAll().Where((row) => predicate(row.Key)), sortedBy, limit, skip);
+      string identity = "search:" + System.Globalization.CultureInfo.CurrentCulture.Name + ":" + text;
+      return this.OrderAndPage(_Store.ReadMatching(VersionCodec.Hash(identity), predicate), sortedBy, limit, skip);
     }
 
     /// <summary>Returns native search results with tracked causal bases.</summary>

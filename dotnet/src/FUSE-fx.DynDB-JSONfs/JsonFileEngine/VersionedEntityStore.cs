@@ -13,14 +13,16 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly string _SchemaId;
     private readonly VersionCache _Cache;
     private readonly ResolvedRecordCache _Resolved;
+    private readonly PredicateResultIndex _Predicates;
 
     /// <summary>Creates an entity-type storage scope.</summary>
-    internal VersionedEntityStore(AfsVersionStorage storage, string area, string schemaId, VersionCache cache, ResolvedRecordCache resolved) {
+    internal VersionedEntityStore(AfsVersionStorage storage, string area, string schemaId, VersionCache cache, ResolvedRecordCache resolved, PredicateResultIndex predicates) {
       _Storage = storage;
       _Area = area;
       _SchemaId = schemaId;
       _Cache = cache;
       _Resolved = resolved;
+      _Predicates = predicates;
     }
 
     /// <summary>Gets the deterministic record area for a canonical key.</summary>
@@ -40,6 +42,29 @@ namespace System.Data.Fuse.JsonFileEngine {
         string[] heads;
         JObject data = this.ResolveInventory(inventory.Key, null, inventory.Value, out heads);
         if (data != null) { result.Add(new KeyValuePair<JObject, string[]>(data, heads)); }
+      }
+      return result.ToArray();
+    }
+
+    /// <summary>Executes a canonical predicate with an inventory-bound, rebuildable result index.
+    /// A negative cached result can skip resolution only for an identical fresh file inventory.
+    /// Conflicts and failed predicate evaluations are never indexed.
+    /// </summary>
+    internal KeyValuePair<JObject, string[]>[] ReadMatching(string queryIdentity, Func<JObject, bool> predicate) {
+      if (predicate == null) { throw new ArgumentNullException(nameof(predicate)); }
+      List<KeyValuePair<JObject, string[]>> result = new List<KeyValuePair<JObject, string[]>>();
+      foreach (KeyValuePair<string, string[]> inventory in _Storage.ListRecordInventories(_Area)) {
+        Array.Sort(inventory.Value, StringComparer.Ordinal);
+        string fingerprint = VersionCodec.Hash(new JArray(inventory.Value).ToString(Newtonsoft.Json.Formatting.None));
+        bool matches;
+        if (_Predicates.TryRead(inventory.Key, queryIdentity, fingerprint, out matches) && !matches) { continue; }
+        string[] heads;
+        JObject data = this.ResolveInventory(inventory.Key, null, inventory.Value, out heads);
+        if (data == null) { continue; }
+        // Always evaluate the canonical predicate on returned rows. The index is only an exclusion accelerator.
+        matches = predicate(data);
+        _Predicates.Remember(inventory.Key, queryIdentity, fingerprint, matches);
+        if (matches) { result.Add(new KeyValuePair<JObject, string[]>(data, heads)); }
       }
       return result.ToArray();
     }
