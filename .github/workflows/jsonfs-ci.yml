@@ -27,6 +27,8 @@ jobs:
           } else {
             "FUSE_BUILD_MODE=source" >> $env:GITHUB_ENV
           }
+          # A failed package probe is expected; do not let PowerShell propagate its native exit code.
+          exit 0
       - name: Build and test all targets
         shell: pwsh
         run: |
