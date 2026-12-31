@@ -34,3 +34,8 @@ Each top-level field retains its causally maximal assignments. Checkpoints prese
 
 ## Query integration decision
 Use the original public FUSE WhereContentContains, ApplySorting, ApplyPaging, ConversionHelper.GetKeyExtractor and GetLabel. ExpressionTreeMapper, SelectorMapper and EntityToDictionaryMapper are internal upstream; request public entry points in the separate FUSE workstream. No copied evaluator, reflection access to internals, or mutation-based InMemoryRepository staging. The in-memory repository is only a parity test oracle. CLR property projection is schema-gated and preserves original value types. Nonempty structured filters remain unsupported until upstream publishes a public evaluator. Text search/sorting on inactive CLR properties need additional schema-bound validation, particularly for a schema that hides fields still present on the CLR type. No index pushdown without parity tests.
+
+## Native universal repository workstream
+- J11 OPEN: implement native IUniversalRepository with schema-only context, canonical key normalization and direct fieldbag CRUD over VersionedEntityStore; no runtime CLR type generation or typed repository wrappers. Share underlying stores/cache with typed facade.
+- J12 OPEN: integrate public typed FUSE helpers when a package containing upstream 791e8be is available; remove local projection fallback and enable structured filters with parity tests.
+- J13 OPEN / upstream prerequisite: shared schema-driven untyped FUSE query evaluation (structured filter, text search, sorting, paging, label/projection and key semantics). Native universal query and typed/untyped interoperability tests, including no generated types. No provider-specific alternative evaluator.

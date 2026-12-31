@@ -21,3 +21,5 @@ Read doc/epics/epic-jsonfs-database-engine.md before implementing. This is the n
 - Conformance, two-independent-writer, causal merge, late writer, failure, retention and request-budget tests mandatory. Follow SmartStandards conventions; no unverified completion claims.
 
 - Query semantics are owned by FUSE. Reuse its original public query/key/projection helpers; never copy or invent a second ExpressionTree evaluator. Request public entry points for internal helpers through the separate FUSE workstream. Use parity tests against FUSE implementations and verify any index candidate reduction is semantically equivalent before enabling it.
+
+- Native IUniversalRepository is a required first-class JSONfs adapter. Runtime schema and field dictionaries must work without generated CLR types or typed-repository wrappers. Share the storage, merge, cache, index and mutation core with typed repositories. Reuse public FUSE helpers; native dictionary query semantics need a shared FUSE schema-driven evaluator, not a local competing implementation. Test typed/untyped parity and cross-adapter writes.
