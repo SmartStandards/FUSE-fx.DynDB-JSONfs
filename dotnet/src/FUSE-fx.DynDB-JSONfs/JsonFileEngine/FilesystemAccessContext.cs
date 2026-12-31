@@ -11,6 +11,7 @@ namespace System.Data.Fuse.JsonFileEngine {
   /// <summary>Explicit schema and repository lifecycle for a logical JSON database.</summary>
   public sealed class FilesystemAccessContext {
     private readonly AfsVersionStorage _Storage;
+    private readonly DiagnosticCounters _Diagnostics = new DiagnosticCounters();
     private readonly VersionCache _Cache;
     private readonly ResolvedRecordCache _Resolved;
     private readonly PredicateResultIndex _Predicates;
@@ -25,14 +26,19 @@ namespace System.Data.Fuse.JsonFileEngine {
     public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192) {
       if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
       if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
-      _Storage = new AfsVersionStorage(storage, maxVersionBytes, useBatchedInventory);
+      _Storage = new AfsVersionStorage(storage, maxVersionBytes, _Diagnostics, useBatchedInventory);
       _Resolved = new ResolvedRecordCache(resolvedCacheEntries, resolvedCacheBytes);
       _Predicates = new PredicateResultIndex(predicateIndexEntries);
-      _Cache = new VersionCache(cacheEntries, cacheBytes);
+      _Cache = new VersionCache(cacheEntries, cacheBytes, _Diagnostics);
       _Root = "/jsondb-" + VersionCodec.Hash(databaseName);
       JObject snapshot = JObject.FromObject(schema);
       _Schema = snapshot.ToObject<SchemaRoot>();
       _SchemaId = VersionCodec.Hash(VersionCodec.Canonical(snapshot).ToString(Formatting.None));
+    }
+
+    /// <summary>Returns cumulative, thread-safe operation counters for this database context.</summary>
+    public DatabaseDiagnostics GetDiagnostics() {
+      return _Diagnostics.Snapshot();
     }
 
     /// <summary>Persists the configured schema as an immutable version. Call during explicit database installation or schema registration.</summary>
@@ -61,7 +67,7 @@ namespace System.Data.Fuse.JsonFileEngine {
         if (!_Schema.Entities.Any((entity) => entity.Name == entityName)) { throw new ArgumentException("Unknown schema entity: " + entityName); }
         VersionedEntityStore store;
         if (!_Stores.TryGetValue(entityName, out store)) {
-          store = new VersionedEntityStore(_Storage, _Root + "/records-" + VersionCodec.Hash(entityName), _SchemaId, _Cache, _Resolved, _Predicates);
+          store = new VersionedEntityStore(_Storage, _Root + "/records-" + VersionCodec.Hash(entityName), _SchemaId, _Cache, _Resolved, _Predicates, _Diagnostics);
           _Stores.Add(entityName, store);
         }
         return store;

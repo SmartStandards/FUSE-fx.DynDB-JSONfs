@@ -14,15 +14,17 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly VersionCache _Cache;
     private readonly ResolvedRecordCache _Resolved;
     private readonly PredicateResultIndex _Predicates;
+    private readonly DiagnosticCounters _Diagnostics;
 
     /// <summary>Creates an entity-type storage scope.</summary>
-    internal VersionedEntityStore(AfsVersionStorage storage, string area, string schemaId, VersionCache cache, ResolvedRecordCache resolved, PredicateResultIndex predicates) {
+    internal VersionedEntityStore(AfsVersionStorage storage, string area, string schemaId, VersionCache cache, ResolvedRecordCache resolved, PredicateResultIndex predicates, DiagnosticCounters diagnostics) {
       _Storage = storage;
       _Area = area;
       _SchemaId = schemaId;
       _Cache = cache;
       _Resolved = resolved;
       _Predicates = predicates;
+      _Diagnostics = diagnostics;
     }
 
     /// <summary>Gets the deterministic record area for a canonical key.</summary>
@@ -57,11 +59,15 @@ namespace System.Data.Fuse.JsonFileEngine {
         Array.Sort(inventory.Value, StringComparer.Ordinal);
         string fingerprint = VersionCodec.Hash(new JArray(inventory.Value).ToString(Newtonsoft.Json.Formatting.None));
         bool matches;
-        if (_Predicates.TryRead(inventory.Key, queryIdentity, fingerprint, out matches) && !matches) { continue; }
+        if (_Predicates.TryRead(inventory.Key, queryIdentity, fingerprint, out matches) && !matches) {
+          _Diagnostics.Add(DiagnosticCounters.Counter.PredicateExclusions);
+          continue;
+        }
         string[] heads;
         JObject data = this.ResolveInventory(inventory.Key, null, inventory.Value, out heads);
         if (data == null) { continue; }
         // Always evaluate the canonical predicate on returned rows. The index is only an exclusion accelerator.
+        _Diagnostics.Add(DiagnosticCounters.Counter.PredicateEvaluations);
         matches = predicate(data);
         _Predicates.Remember(inventory.Key, queryIdentity, fingerprint, matches);
         if (matches) { result.Add(new KeyValuePair<JObject, string[]>(data, heads)); }
@@ -79,9 +85,11 @@ namespace System.Data.Fuse.JsonFileEngine {
       Array.Sort(files, StringComparer.Ordinal);
       JObject cached;
       if (_Resolved.TryRead(area, files, expectedKey, out cached, out heads)) {
+        _Diagnostics.Add(DiagnosticCounters.Counter.ResolvedCacheHits);
         return cached;
       }
       JObject[] versions = this.ReadInventory(area, expectedKey, files);
+      _Diagnostics.Add(DiagnosticCounters.Counter.GraphResolutions);
       JObject data = VersionGraph.Resolve(versions, out heads);
       if (versions.Length != 0) {
         _Resolved.Remember(area, files, versions[0]["key"], data, heads);
@@ -117,7 +125,10 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Publishes a complete snapshot or tombstone with its causal parents.</summary>
     internal string[] Publish(JToken key, JObject previous, JObject data, string[] parents, bool force = false, string kind = "mutation") {
-      if (!force && parents.Length > 0 && JToken.DeepEquals(previous, data)) { return parents; }
+      if (!force && parents.Length > 0 && JToken.DeepEquals(previous, data)) {
+        _Diagnostics.Add(DiagnosticCounters.Counter.NoOpPublications);
+        return parents;
+      }
       string id = Guid.NewGuid().ToString("N");
       JObject payload = new JObject();
       payload.Add("format", 1);

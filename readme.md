@@ -30,3 +30,7 @@ If the required FUSE package has not been published, clone FUSE-fx.RepositoryCon
 ### Optional batched record discovery
 
 Pass `useBatchedInventory: true` to FilesystemAccessContext only for a provider qualified for complete child-area wildcard listing. This replaces N+1 contract-level discovery calls with one table inventory query. Native backend roundtrips depend on the provider; exact listings remain default. The resolved snapshot cache has a shared context budget controlled by `resolvedCacheEntries` and `resolvedCacheBytes` (zero disables it).
+
+### Diagnostics
+
+`context.GetDiagnostics()` returns cumulative counters for one context, shared by typed and native repositories. Compare before/after snapshots to measure listing calls, version reads, bytes, acknowledged publications, cache hits, graph resolutions and native predicate exclusions. No record payloads or credentials are logged. Counter snapshots are individually atomic but not transactional; AFS contract calls are not equivalent to physical network requests.

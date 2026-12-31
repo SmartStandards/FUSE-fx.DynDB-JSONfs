@@ -15,6 +15,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\ResolvedRecordCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\PredicateResultIndex.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\DatabaseDiagnostics.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\EntityQueryEngine.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\SchemaRecordMapper.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\NativeEntityRepository.cs" />

@@ -384,6 +384,33 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.AreEqual(1, native.CountBySearchExpression(name, "target"));
     }
 
+    /// <summary>Measures cold and warm query operation counts, without unstable timing assertions.</summary>
+    [TestMethod]
+    public void WarmQueryDiagnostics() {
+      FilesystemRepository<TestRecord, int> writer = this.Open();
+      for (int id = 1; id <= 24; id++) {
+        writer.TryAddEntity(new TestRecord { Id = id, Left = id == 1 ? "target" : "other" });
+      }
+      FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema(),
+        useBatchedInventory: true);
+      IUniversalRepository native = context.UniversalRepo();
+      Assert.AreEqual(1, native.CountBySearchExpression(nameof(TestRecord), "target"));
+      DatabaseDiagnostics cold = context.GetDiagnostics();
+      Assert.AreEqual(1L, cold.ListingCalls);
+      Assert.AreEqual(24L, cold.VersionReads);
+      Assert.AreEqual(24L, cold.GraphResolutions);
+      Assert.AreEqual(24L, cold.PredicateEvaluations);
+      Assert.AreEqual(1, native.CountBySearchExpression(nameof(TestRecord), "target"));
+      DatabaseDiagnostics warm = context.GetDiagnostics();
+      Assert.AreEqual(1L, warm.ListingCalls - cold.ListingCalls);
+      Assert.AreEqual(0L, warm.VersionReads - cold.VersionReads);
+      Assert.AreEqual(0L, warm.GraphResolutions - cold.GraphResolutions);
+      Assert.AreEqual(23L, warm.PredicateExclusions - cold.PredicateExclusions);
+      Assert.AreEqual(1L, warm.PredicateEvaluations - cold.PredicateEvaluations);
+      Assert.AreEqual(1L, warm.ResolvedCacheHits - cold.ResolvedCacheHits);
+      Assert.AreEqual(0L, warm.Publications);
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

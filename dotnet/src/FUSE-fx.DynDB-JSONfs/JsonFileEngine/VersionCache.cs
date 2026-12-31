@@ -9,6 +9,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly Dictionary<string, LinkedListNode<Entry>> _Entries = new Dictionary<string, LinkedListNode<Entry>>(StringComparer.Ordinal);
     private readonly LinkedList<Entry> _Lru = new LinkedList<Entry>();
     private readonly int _MaxEntries;
+    private readonly DiagnosticCounters _Diagnostics;
     private readonly long _MaxBytes;
     private long _Bytes;
 
@@ -26,9 +27,10 @@ namespace System.Data.Fuse.JsonFileEngine {
     }
 
     /// <summary>Sets independent count and serialized-byte budgets. Zero disables caching.</summary>
-    internal VersionCache(int maxEntries, long maxBytes) {
+    internal VersionCache(int maxEntries, long maxBytes, DiagnosticCounters diagnostics) {
       if (maxEntries < 0 || maxBytes < 0) { throw new ArgumentOutOfRangeException(); }
       _MaxEntries = maxEntries;
+      _Diagnostics = diagnostics;
       _MaxBytes = maxBytes;
     }
 
@@ -39,9 +41,11 @@ namespace System.Data.Fuse.JsonFileEngine {
         if (_Entries.TryGetValue(key, out node)) {
           _Lru.Remove(node);
           _Lru.AddFirst(node);
+          _Diagnostics.Add(DiagnosticCounters.Counter.BodyCacheHits);
           return (JObject)node.Value._Document.DeepClone();
         }
       }
+      _Diagnostics.Add(DiagnosticCounters.Counter.BodyCacheMisses);
       byte[] bytes = storage.Read(key);
       JObject document = VersionCodec.Decode(bytes);
       this.Remember(key, document, bytes.Length);

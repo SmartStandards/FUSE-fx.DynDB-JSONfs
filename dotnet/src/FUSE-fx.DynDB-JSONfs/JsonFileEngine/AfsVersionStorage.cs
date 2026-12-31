@@ -9,14 +9,16 @@ namespace System.Data.Fuse.JsonFileEngine {
   internal sealed class AfsVersionStorage {
     private readonly IAfsRepository _Repository;
     private readonly int _MaxBytes;
+    private readonly DiagnosticCounters _Diagnostics;
     private readonly bool _UseBatchedInventory;
 
     /// <summary>Creates a path-key storage adapter.</summary>
-    internal AfsVersionStorage(IAfsRepository repository, int maxBytes, bool useBatchedInventory = false) {
+    internal AfsVersionStorage(IAfsRepository repository, int maxBytes, DiagnosticCounters diagnostics, bool useBatchedInventory = false) {
       if (repository == null) { throw new ArgumentNullException(nameof(repository)); }
       if (maxBytes <= 0) { throw new ArgumentOutOfRangeException(nameof(maxBytes)); }
       _Repository = repository;
       _MaxBytes = maxBytes;
+      _Diagnostics = diagnostics;
       _UseBatchedInventory = useBatchedInventory;
       AfsAttributeDescriptor[] attributes = repository.GetAvailableAttributes();
       if (attributes.Length == 0 || attributes[0].AttributeName != AfsWellknownAttributeNames.FileFullName) {
@@ -33,6 +35,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     internal string[] List(string area) {
       Dictionary<string, string> filter = new Dictionary<string, string>();
       filter.Add(AfsWellknownAttributeNames.Directory, area);
+      _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
       string[] files = _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0);
       if (files == null) { throw new IOException("AFS listing failed: " + area); }
       return files.Where((key) => key.StartsWith(area + "/", StringComparison.Ordinal) &&
@@ -42,6 +45,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// <summary>Lists immediate record areas for table scans.</summary>
     internal string[] ListAreas(string area) {
       bool readOnly;
+      _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
       string[] areas = _Repository.GetValueRange(AfsWellknownAttributeNames.Directory, area + "/*", out readOnly);
       if (areas == null) { throw new IOException("AFS area listing failed: " + area); }
       return areas.Where((key) => key.StartsWith(area + "/", StringComparison.Ordinal) &&
@@ -59,6 +63,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       }
       Dictionary<string, string> filter = new Dictionary<string, string>();
       filter.Add(AfsWellknownAttributeNames.Directory, area + "/*");
+      _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
       string[] files = _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0);
       if (files == null) { throw new IOException("AFS batch inventory failed: " + area); }
       Dictionary<string, List<string>> groups = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -85,6 +90,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       string otp;
       string mime;
       long size;
+      _Diagnostics.Add(DiagnosticCounters.Counter.VersionReadAttempts);
       if (!_Repository.TryBeginPullFileContent(key, out mime, out size, out otp)) {
         throw new IOException("Version unavailable: " + key);
       }
@@ -94,6 +100,8 @@ namespace System.Data.Fuse.JsonFileEngine {
         if (!_Repository.TryPullFileContent(ref otp, out bytes, false, 0, size) || bytes == null || bytes.LongLength != size) {
           throw new IOException("Incomplete version read: " + key);
         }
+        _Diagnostics.Add(DiagnosticCounters.Counter.VersionReads);
+        _Diagnostics.Add(DiagnosticCounters.Counter.BytesRead, bytes.LongLength);
         return bytes;
       } finally {
         if (!string.IsNullOrEmpty(otp)) { _Repository.ContentOperationComplete(otp); }
@@ -110,6 +118,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       attributes.Add(AfsWellknownAttributeNames.FileName, key.Substring(separator + 1));
       string otp;
       string intendedKey;
+      _Diagnostics.Add(DiagnosticCounters.Counter.PublicationAttempts);
       if (!_Repository.TryBeginCreateNewFile(attributes, "application/json", out otp, out intendedKey)) {
         throw new IOException("Version creation rejected: " + key);
       }
@@ -123,6 +132,8 @@ namespace System.Data.Fuse.JsonFileEngine {
       } finally {
         if (!string.IsNullOrEmpty(otp)) { _Repository.ContentOperationComplete(otp); }
       }
+      _Diagnostics.Add(DiagnosticCounters.Counter.Publications);
+      _Diagnostics.Add(DiagnosticCounters.Counter.BytesPublished, bytes.LongLength);
     }
   }
 }
