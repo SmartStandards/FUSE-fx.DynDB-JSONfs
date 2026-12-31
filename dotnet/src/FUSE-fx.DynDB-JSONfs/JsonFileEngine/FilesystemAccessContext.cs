@@ -12,6 +12,7 @@ namespace System.Data.Fuse.JsonFileEngine {
   public sealed class FilesystemAccessContext {
     private readonly AfsVersionStorage _Storage;
     private readonly VersionCache _Cache;
+    private readonly ResolvedRecordCache _Resolved;
     private readonly SchemaRoot _Schema;
     private readonly string _Root;
     private readonly string _SchemaId;
@@ -20,10 +21,11 @@ namespace System.Data.Fuse.JsonFileEngine {
     private FilesystemUniversalRepository _Universal;
 
     /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
-    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432) {
+    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false) {
       if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
       if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
-      _Storage = new AfsVersionStorage(storage, maxVersionBytes);
+      _Storage = new AfsVersionStorage(storage, maxVersionBytes, useBatchedInventory);
+      _Resolved = new ResolvedRecordCache(resolvedCacheEntries, resolvedCacheBytes);
       _Cache = new VersionCache(cacheEntries, cacheBytes);
       _Root = "/jsondb-" + VersionCodec.Hash(databaseName);
       JObject snapshot = JObject.FromObject(schema);
@@ -57,7 +59,7 @@ namespace System.Data.Fuse.JsonFileEngine {
         if (!_Schema.Entities.Any((entity) => entity.Name == entityName)) { throw new ArgumentException("Unknown schema entity: " + entityName); }
         VersionedEntityStore store;
         if (!_Stores.TryGetValue(entityName, out store)) {
-          store = new VersionedEntityStore(_Storage, _Root + "/records-" + VersionCodec.Hash(entityName), _SchemaId, _Cache);
+          store = new VersionedEntityStore(_Storage, _Root + "/records-" + VersionCodec.Hash(entityName), _SchemaId, _Cache, _Resolved);
           _Stores.Add(entityName, store);
         }
         return store;

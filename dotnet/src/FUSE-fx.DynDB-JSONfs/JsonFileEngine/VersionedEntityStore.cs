@@ -15,12 +15,12 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly ResolvedRecordCache _Resolved;
 
     /// <summary>Creates an entity-type storage scope.</summary>
-    internal VersionedEntityStore(AfsVersionStorage storage, string area, string schemaId, VersionCache cache) {
+    internal VersionedEntityStore(AfsVersionStorage storage, string area, string schemaId, VersionCache cache, ResolvedRecordCache resolved) {
       _Storage = storage;
       _Area = area;
       _SchemaId = schemaId;
       _Cache = cache;
-      _Resolved = new ResolvedRecordCache(1024, 16777216);
+      _Resolved = resolved;
     }
 
     /// <summary>Gets the deterministic record area for a canonical key.</summary>
@@ -36,9 +36,9 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// <summary>Scans record areas; no persistent global index is maintained.</summary>
     internal KeyValuePair<JObject, string[]>[] ReadAll() {
       List<KeyValuePair<JObject, string[]>> result = new List<KeyValuePair<JObject, string[]>>();
-      foreach (string area in _Storage.ListAreas(_Area)) {
+      foreach (KeyValuePair<string, string[]> inventory in _Storage.ListRecordInventories(_Area)) {
         string[] heads;
-        JObject data = this.ReadArea(area, null, out heads);
+        JObject data = this.ResolveInventory(inventory.Key, null, inventory.Value, out heads);
         if (data != null) { result.Add(new KeyValuePair<JObject, string[]>(data, heads)); }
       }
       return result.ToArray();
@@ -46,7 +46,11 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Resolves valid versions, refusing partial inventory or damaged data.</summary>
     private JObject ReadArea(string area, JToken expectedKey, out string[] heads) {
-      string[] files = _Storage.List(area);
+      return this.ResolveInventory(area, expectedKey, _Storage.List(area), out heads);
+    }
+
+    /// <summary>Resolves one record using a fresh inventory supplied by a keyed or batched listing.</summary>
+    private JObject ResolveInventory(string area, JToken expectedKey, string[] files, out string[] heads) {
       Array.Sort(files, StringComparer.Ordinal);
       JObject cached;
       if (_Resolved.TryRead(area, files, expectedKey, out cached, out heads)) {

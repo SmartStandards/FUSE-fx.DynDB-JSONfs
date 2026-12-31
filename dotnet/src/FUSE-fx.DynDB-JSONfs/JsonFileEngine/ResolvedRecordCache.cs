@@ -38,6 +38,7 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Creates a bounded cache; bytes represent an estimated serialized size.</summary>
     internal ResolvedRecordCache(int maxEntries, long maxBytes) {
+      if (maxEntries < 0 || maxBytes < 0) { throw new ArgumentOutOfRangeException(); }
       _MaxEntries = maxEntries;
       _MaxBytes = maxBytes;
     }

@@ -9,13 +9,15 @@ namespace System.Data.Fuse.JsonFileEngine {
   internal sealed class AfsVersionStorage {
     private readonly IAfsRepository _Repository;
     private readonly int _MaxBytes;
+    private readonly bool _UseBatchedInventory;
 
     /// <summary>Creates a path-key storage adapter.</summary>
-    internal AfsVersionStorage(IAfsRepository repository, int maxBytes) {
+    internal AfsVersionStorage(IAfsRepository repository, int maxBytes, bool useBatchedInventory = false) {
       if (repository == null) { throw new ArgumentNullException(nameof(repository)); }
       if (maxBytes <= 0) { throw new ArgumentOutOfRangeException(nameof(maxBytes)); }
       _Repository = repository;
       _MaxBytes = maxBytes;
+      _UseBatchedInventory = useBatchedInventory;
       AfsAttributeDescriptor[] attributes = repository.GetAvailableAttributes();
       if (attributes.Length == 0 || attributes[0].AttributeName != AfsWellknownAttributeNames.FileFullName) {
         throw new NotSupportedException("JSONfs requires an AFS path-key provider.");
@@ -44,6 +46,38 @@ namespace System.Data.Fuse.JsonFileEngine {
       if (areas == null) { throw new IOException("AFS area listing failed: " + area); }
       return areas.Where((key) => key.StartsWith(area + "/", StringComparison.Ordinal) &&
         key.Substring(area.Length + 1).IndexOf('/') < 0).Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>Lists all immediate record inventories for a table scan.
+    /// Batch mode is opt-in until the AFS provider's wildcard listing is qualified.
+    /// No public AFS contract extensions or provider-specific shortcuts are required.
+    /// </summary>
+    internal KeyValuePair<string, string[]>[] ListRecordInventories(string area) {
+      if (!_UseBatchedInventory) {
+        return this.ListAreas(area).Select((recordArea) =>
+          new KeyValuePair<string, string[]>(recordArea, this.List(recordArea))).ToArray();
+      }
+      Dictionary<string, string> filter = new Dictionary<string, string>();
+      filter.Add(AfsWellknownAttributeNames.Directory, area + "/*");
+      string[] files = _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0);
+      if (files == null) { throw new IOException("AFS batch inventory failed: " + area); }
+      Dictionary<string, List<string>> groups = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+      string prefix = area + "/";
+      foreach (string file in files) {
+        if (file == null || !file.StartsWith(prefix, StringComparison.Ordinal)) { continue; }
+        int separator = file.IndexOf('/', prefix.Length);
+        if (separator <= prefix.Length || file.IndexOf('/', separator + 1) >= 0 ||
+            !file.EndsWith(".json", StringComparison.Ordinal)) { continue; }
+        string recordArea = file.Substring(0, separator);
+        List<string> group;
+        if (!groups.TryGetValue(recordArea, out group)) {
+          group = new List<string>();
+          groups.Add(recordArea, group);
+        }
+        group.Add(file);
+      }
+      return groups.OrderBy((group) => group.Key, StringComparer.Ordinal).Select((group) =>
+        new KeyValuePair<string, string[]>(group.Key, group.Value.Distinct(StringComparer.Ordinal).ToArray())).ToArray();
     }
 
     /// <summary>Reads a complete bounded version; failures never mean a missing entity.</summary>

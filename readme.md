@@ -26,3 +26,7 @@ No entity CLR class or typed facade is needed. Native keyed CRUD, references and
 
 ## Temporary upstream source build
 If the required FUSE package has not been published, clone FUSE-fx.RepositoryContract alongside this repository and pass `-p:FuseSourceRoot=<absolute-checkout-path>` to dotnet build/test. The project reference compiles the corresponding framework target directly. Normal builds use NuGet; do not publish packages from temporary source builds. CI pins the upstream source revision for reproducibility.
+
+### Optional batched record discovery
+
+Pass `useBatchedInventory: true` to FilesystemAccessContext only for a provider qualified for complete child-area wildcard listing. This replaces N+1 contract-level discovery calls with one table inventory query. Native backend roundtrips depend on the provider; exact listings remain default. The resolved snapshot cache has a shared context budget controlled by `resolvedCacheEntries` and `resolvedCacheBytes` (zero disables it).

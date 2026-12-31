@@ -340,6 +340,27 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.IsNull(reader.GetEntitiesByKey(new int[] { 42 })[0]);
     }
 
+    /// <summary>Compares batched discovery with exact area listings across writes and tombstones.</summary>
+    [TestMethod]
+    public void BatchedInventoryMatchesExactListings() {
+      FilesystemAccessContext batchContext = new FilesystemAccessContext(
+        new AfsLocalRepository(_Root), this.Schema(), useBatchedInventory: true);
+      FilesystemRepository<TestRecord, int> batch = batchContext.Repo<TestRecord, int>();
+      FilesystemRepository<TestRecord, int> writer = this.Open();
+      for (int id = 1; id <= 12; id++) {
+        writer.TryAddEntity(new TestRecord { Id = id, Left = "initial" });
+      }
+      Assert.AreEqual(12, batch.CountAll());
+      writer.TryUpdateEntityFields(new Dictionary<string, object> { { "Id", 3 }, { "Left", "changed" } });
+      writer.TryDeleteEntities(new int[] { 4 });
+      writer.TryAddEntity(new TestRecord { Id = 13, Left = "added" });
+      TestRecord[] expected = writer.GetEntities(null, new string[] { "Id" }, 0, 0);
+      TestRecord[] actual = batch.GetEntities(null, new string[] { "Id" }, 0, 0);
+      CollectionAssert.AreEqual(expected.Select((row) => row.Id).ToArray(), actual.Select((row) => row.Id).ToArray());
+      CollectionAssert.AreEqual(expected.Select((row) => row.Left).ToArray(), actual.Select((row) => row.Left).ToArray());
+      Assert.AreEqual(12, batchContext.UniversalRepo().CountAll(nameof(TestRecord)));
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {
