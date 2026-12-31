@@ -15,13 +15,18 @@ namespace System.Data.Fuse.JsonFileEngine {
   internal static class VersionGraph {
     /// <summary>Resolves all maximal heads and merges compatible top-level field changes.</summary>
     internal static JObject Resolve(JObject[] versions, out string[] heads) {
+      return Resolve(versions, out heads, false);
+    }
+
+    /// <summary>Validates graph and optionally returns only its heads for explicit resolution.</summary>
+    internal static JObject Resolve(JObject[] versions, out string[] heads, bool inspectOnly) {
       Dictionary<string, JObject> nodes = versions.ToDictionary((v) => (string)v["id"], StringComparer.Ordinal);
       Dictionary<string, HashSet<string>> ancestors = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
       foreach (string id in nodes.Keys) {
         Visit(id, nodes, ancestors, new HashSet<string>(StringComparer.Ordinal));
       }
       heads = nodes.Keys.Where((id) => !ancestors.Values.Any((set) => set.Contains(id))).OrderBy((id) => id, StringComparer.Ordinal).ToArray();
-      if (heads.Length == 0) { return null; }
+      if (inspectOnly || heads.Length == 0) { return null; }
       if (heads.Length == 1) { return ReadData(nodes[heads[0]]); }
       string[] roots = nodes.Keys.Where((id) => ancestors[id].Count == 0).ToArray();
       if (roots.Length != 1) { throw new EntityConflictException("Concurrent record creation."); }

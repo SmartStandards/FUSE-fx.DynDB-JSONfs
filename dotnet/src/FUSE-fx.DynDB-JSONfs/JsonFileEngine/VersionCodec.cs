@@ -30,6 +30,12 @@ namespace System.Data.Fuse.JsonFileEngine {
       if (array != null) {
         return new JArray(array.Select((item) => Canonical(item)));
       }
+      if (token.Type == JTokenType.Date || token.Type == JTokenType.Bytes || token.Type == JTokenType.Guid || token.Type == JTokenType.Uri || token.Type == JTokenType.TimeSpan) {
+        using (JsonTextReader reader = new JsonTextReader(new StringReader(token.ToString(Formatting.None)))) {
+          reader.DateParseHandling = DateParseHandling.None;
+          return JToken.ReadFrom(reader);
+        }
+      }
       return token.DeepClone();
     }
 

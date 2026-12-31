@@ -11,12 +11,14 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly AfsVersionStorage _Storage;
     private readonly string _Area;
     private readonly string _SchemaId;
+    private readonly VersionCache _Cache;
 
     /// <summary>Creates an entity-type storage scope.</summary>
-    internal VersionedEntityStore(AfsVersionStorage storage, string area, string schemaId) {
+    internal VersionedEntityStore(AfsVersionStorage storage, string area, string schemaId, VersionCache cache) {
       _Storage = storage;
       _Area = area;
       _SchemaId = schemaId;
+      _Cache = cache;
     }
 
     /// <summary>Gets the deterministic record area for a canonical key.</summary>
@@ -42,10 +44,15 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Resolves valid versions, refusing partial inventory or damaged data.</summary>
     private JObject ReadArea(string area, JToken expectedKey, out string[] heads) {
+      return VersionGraph.Resolve(this.ReadVersions(area, expectedKey), out heads);
+    }
+
+    /// <summary>Loads the immutable inventory for inspection or reconciliation.</summary>
+    internal JObject[] ReadVersions(string area, JToken expectedKey) {
       List<JObject> versions = new List<JObject>();
       JToken observedKey = expectedKey;
       foreach (string file in _Storage.List(area)) {
-        JObject version = VersionCodec.Decode(_Storage.Read(file));
+        JObject version = _Cache.Read(file, _Storage);
         JToken key = version["key"];
         if (key == null || this.GetArea(key) != area || (observedKey != null && !JToken.DeepEquals(key, observedKey))) {
           throw new InvalidDataException("Version key mismatch: " + file);
@@ -58,12 +65,12 @@ namespace System.Data.Fuse.JsonFileEngine {
         }
         versions.Add(version);
       }
-      return VersionGraph.Resolve(versions.ToArray(), out heads);
+      return versions.ToArray();
     }
 
     /// <summary>Publishes a complete snapshot or tombstone with its causal parents.</summary>
-    internal void Publish(JToken key, JObject previous, JObject data, string[] parents) {
-      if (parents.Length > 0 && JToken.DeepEquals(previous, data)) { return; }
+    internal string[] Publish(JToken key, JObject previous, JObject data, string[] parents, bool force = false) {
+      if (!force && parents.Length > 0 && JToken.DeepEquals(previous, data)) { return parents; }
       string id = Guid.NewGuid().ToString("N");
       JObject payload = new JObject();
       payload.Add("format", 1);
@@ -76,7 +83,11 @@ namespace System.Data.Fuse.JsonFileEngine {
       payload.Add("data", data == null ? JValue.CreateNull() : (JToken)data.DeepClone());
       string time = DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffffffZ", CultureInfo.InvariantCulture);
       payload.Add("createdUtc", time);
-      _Storage.Publish(this.GetArea(key) + "/" + time + "-" + id + ".json", VersionCodec.Encode(payload));
+      string file = this.GetArea(key) + "/" + time + "-" + id + ".json";
+      byte[] bytes = VersionCodec.Encode(payload);
+      _Storage.Publish(file, bytes);
+      _Cache.Remember(file, VersionCodec.Decode(bytes), bytes.Length);
+      return new string[] { id };
     }
   }
 }

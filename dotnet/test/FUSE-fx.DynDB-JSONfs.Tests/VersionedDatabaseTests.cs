@@ -103,6 +103,59 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.IsNull(this.Open().GetEntitiesByKey(new int[] { 42 })[0]);
     }
 
+    /// <summary>Repeated updates of the same tracked object advance its causal base.</summary>
+    [TestMethod]
+    public void RepeatedTrackedUpdates() {
+      FilesystemRepository<TestRecord, int> repository = this.Open();
+      repository.TryAddEntity(new TestRecord { Id = 42, Left = "old" });
+      TestRecord record = repository.GetEntitiesByKey(new int[] { 42 })[0];
+      record.Left = "first";
+      repository.TryUpdateEntity(record);
+      record.Left = "second";
+      repository.TryUpdateEntity(record);
+      Assert.AreEqual("second", this.Open().GetEntitiesByKey(new int[] { 42 })[0].Left);
+    }
+
+    /// <summary>Reconciliation publishes a common descendant without deleting either branch.</summary>
+    [TestMethod]
+    public void ReconcileCompatibleHeads() {
+      FilesystemRepository<TestRecord, int> first = this.Open();
+      FilesystemRepository<TestRecord, int> second = this.Open();
+      first.TryAddEntity(new TestRecord { Id = 42 });
+      TestRecord a = first.GetEntitiesByKey(new int[] { 42 })[0];
+      TestRecord b = second.GetEntitiesByKey(new int[] { 42 })[0];
+      a.Left = "A";
+      b.Right = "B";
+      first.TryUpdateEntity(a);
+      second.TryUpdateEntity(b);
+      Assert.AreEqual(2, first.InspectHeads(42).Length);
+      Assert.IsTrue(first.Reconcile(42));
+      Assert.IsFalse(second.Reconcile(42));
+      Assert.AreEqual(1, second.InspectHeads(42).Length);
+      Assert.AreEqual("A", second.GetEntitiesByKey(new int[] { 42 })[0].Left);
+      Assert.AreEqual("B", second.GetEntitiesByKey(new int[] { 42 })[0].Right);
+    }
+
+    /// <summary>Explicit branch selection acknowledges the exact competing heads.</summary>
+    [TestMethod]
+    public void ResolveConflictingHeads() {
+      FilesystemRepository<TestRecord, int> first = this.Open();
+      FilesystemRepository<TestRecord, int> second = this.Open();
+      first.TryAddEntity(new TestRecord { Id = 42, Left = "old" });
+      TestRecord a = first.GetEntitiesByKey(new int[] { 42 })[0];
+      TestRecord b = second.GetEntitiesByKey(new int[] { 42 })[0];
+      a.Left = "A";
+      b.Left = "B";
+      first.TryUpdateEntity(a);
+      second.TryUpdateEntity(b);
+      Newtonsoft.Json.Linq.JObject[] heads = first.InspectHeads(42);
+      string[] ids = heads.Select((head) => (string)head["id"]).ToArray();
+      string selected = (string)heads.Single((head) => (string)head["data"]["Left"] == "B")["id"];
+      Assert.ThrowsException<EntityConflictException>(() => first.ResolveConflict(42, new string[] { selected }, selected));
+      first.ResolveConflict(42, ids, selected);
+      Assert.AreEqual("B", second.GetEntitiesByKey(new int[] { 42 })[0].Left);
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

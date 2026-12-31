@@ -11,16 +11,18 @@ namespace System.Data.Fuse.JsonFileEngine {
   /// <summary>Explicit schema and repository lifecycle for a logical JSON database.</summary>
   public sealed class FilesystemAccessContext {
     private readonly AfsVersionStorage _Storage;
+    private readonly VersionCache _Cache;
     private readonly SchemaRoot _Schema;
     private readonly string _Root;
     private readonly string _SchemaId;
     private readonly Dictionary<Type, object> _Repositories = new Dictionary<Type, object>();
 
     /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
-    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216) {
+    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432) {
       if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
       if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
       _Storage = new AfsVersionStorage(storage, maxVersionBytes);
+      _Cache = new VersionCache(cacheEntries, cacheBytes);
       _Root = "/jsondb-" + VersionCodec.Hash(databaseName);
       JObject snapshot = JObject.FromObject(schema);
       _Schema = snapshot.ToObject<SchemaRoot>();
@@ -55,7 +57,7 @@ namespace System.Data.Fuse.JsonFileEngine {
           return (FilesystemRepository<TEntity, TKey>)existing;
         }
         FilesystemRepository<TEntity, TKey> repository = new FilesystemRepository<TEntity, TKey>(
-          new VersionedEntityStore(_Storage, _Root + "/records-" + VersionCodec.Hash(typeof(TEntity).Name), _SchemaId),
+          new VersionedEntityStore(_Storage, _Root + "/records-" + VersionCodec.Hash(typeof(TEntity).Name), _SchemaId, _Cache),
           this.GetSchemaRoot(), _Storage.GetOriginIdentity() + _Root + "/" + typeof(TEntity).Name);
         _Repositories.Add(typeof(TEntity), repository);
         return repository;

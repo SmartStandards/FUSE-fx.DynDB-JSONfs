@@ -207,9 +207,11 @@ namespace System.Data.Fuse.JsonFileEngine {
           merged[property.Name] = property.Value.DeepClone();
         }
       }
-      _Store.Publish(keyToken, original, merged, heads);
-      // Refreshing on a later read discovers competing publications. Return the accepted local projection.
-      return this.Project(merged).ToObject<TEntity>();
+      string[] publishedHeads = _Store.Publish(keyToken, original, merged, heads);
+      // Reusing the same object must base the next edit on the accepted publication.
+      _Snapshots.Remove(entity);
+      _Snapshots.Add(entity, new Snapshot((JObject)merged.DeepClone(), proposed, publishedHeads, keyToken));
+      return this.Materialize(merged, publishedHeads);
     }
 
     /// <summary>Publishes a full entity update or creates a new record.</summary>
@@ -272,6 +274,49 @@ namespace System.Data.Fuse.JsonFileEngine {
         deleted.Add(key);
       }
       return deleted.ToArray();
+    }
+
+    /// <summary>Returns detached full envelopes of the currently visible maximal versions, including unresolved branches.</summary>
+    public JObject[] InspectHeads(TKey key) {
+      JToken token = this.Key(key);
+      JObject[] versions = _Store.ReadVersions(_Store.GetArea(token), token);
+      string[] heads;
+      VersionGraph.Resolve(versions, out heads, true);
+      return versions.Where((version) => heads.Contains((string)version["id"])).ToArray();
+    }
+
+    /// <summary>Publishes an automatically resolved checkpoint only if multiple compatible heads exist.</summary>
+    public bool Reconcile(TKey key) {
+      JToken token = this.Key(key);
+      string[] heads;
+      JObject data = _Store.Read(token, out heads);
+      if (heads.Length < 2) { return false; }
+      _Store.Publish(token, data, data, heads, true);
+      return true;
+    }
+
+    /// <summary>Explicitly chooses a complete existing branch, preserving all other branches in immutable history.
+    /// The caller must acknowledge exactly the inspected heads; newly arriving heads remain concurrent.</summary>
+    public void ResolveConflict(TKey key, string[] expectedHeads, string selectedHead) {
+      JObject[] heads = this.InspectHeads(key);
+      string[] actual = heads.Select((version) => (string)version["id"]).OrderBy((id) => id, StringComparer.Ordinal).ToArray();
+      if (actual.Length < 2 || !actual.SequenceEqual(expectedHeads.OrderBy((id) => id, StringComparer.Ordinal))) {
+        throw new EntityConflictException("The visible heads have changed; inspect again.");
+      }
+      JObject selected = heads.Single((version) => (string)version["id"] == selectedHead);
+      JObject data = selected["data"] as JObject;
+      // Do not discard fields absent in the chosen branch. Ambiguous values require a later field-level resolver.
+      if (data != null) {
+        data = (JObject)data.DeepClone();
+        foreach (JObject head in heads) {
+          JObject other = head["data"] as JObject;
+          if (other == null) { continue; }
+          foreach (JProperty property in other.Properties()) {
+            if (data.Property(property.Name) == null) { data.Add(property.Name, property.Value.DeepClone()); }
+          }
+        }
+      }
+      _Store.Publish(this.Key(key), null, data, actual, true);
     }
 
     /// <summary>Cross-key migration is deliberately unsupported.</summary>

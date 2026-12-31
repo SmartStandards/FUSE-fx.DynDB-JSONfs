@@ -12,6 +12,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\FilesystemAccessContext.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\FilesystemRepository'2.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionCodec.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionCache.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\AfsVersionStorage.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionGraph.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionedEntityStore.cs" />
