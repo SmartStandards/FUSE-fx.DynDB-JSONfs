@@ -3,6 +3,7 @@ using System.Data;
 using System.Data.Fuse.JsonFileEngine;
 using System.Data.ModelDescription;
 using System.IO;
+using System.IO.Abstraction;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -28,7 +29,7 @@ namespace System.Data.Fuse.WinFormsDemo {
       );
       Directory.CreateDirectory(rootFolder);
 
-      FilesystemAccessContext context = new FilesystemAccessContext(rootFolder);
+      FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(rootFolder), _SchemaRoot);
 
       _Repository = context.Repo<DemoEntity, int>();
 

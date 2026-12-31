@@ -1,0 +1,15 @@
+# FUSE-fx.DynDB-JSONfs
+
+Experimental decentralized AFS-backed JSON database. Current code is an **unverified MVP candidate**; see [implementation backlog](doc/work/backlog.md) and [engine epic](doc/epics/epic-jsonfs-database-engine.md).
+
+```csharp
+SchemaRoot schema = ModelReader.GetSchema(new Type[] { typeof(Trade) }, true);
+IAfsRepository storage = new AfsLocalRepository(rootFolder);
+FilesystemAccessContext context = new FilesystemAccessContext(storage, schema);
+context.RegisterSchema();
+IRepository<Trade, int> trades = context.Repo<Trade, int>();
+```
+
+All writes publish immutable versions; no automatic deletion of history. Independent writers can publish concurrent intents. Reads reconcile compatible top-level edits and throw on unresolved overlap. No strict global uniqueness, transactions, automatic retention or arbitrary FUSE filtering yet. Use a new database directory; the experimental old file layout is not supported.
+
+Run the net8 test project using dotnet test. Real OneDrive and SMB qualification is pending.

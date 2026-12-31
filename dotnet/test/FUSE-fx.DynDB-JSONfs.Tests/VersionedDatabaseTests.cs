@@ -1,0 +1,128 @@
+using System;
+using System.Collections.Generic;
+using System.Data.ModelDescription;
+using System.IO;
+using System.IO.Abstraction;
+using System.Linq;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace System.Data.Fuse.JsonFileEngine.Tests {
+  /// <summary>Local AFS integration tests with independently constructed database clients.</summary>
+  [TestClass]
+  public class VersionedDatabaseTests {
+    private string _Root;
+
+    /// <summary>Creates an isolated temporary database.</summary>
+    [TestInitialize]
+    public void Initialize() {
+      _Root = Path.Combine(Path.GetTempPath(), "jsonfs-" + Guid.NewGuid().ToString("N"));
+      Directory.CreateDirectory(_Root);
+    }
+
+    /// <summary>Removes the test-only filesystem fixture.</summary>
+    [TestCleanup]
+    public void Cleanup() {
+      Directory.Delete(_Root, true);
+    }
+
+    /// <summary>Creates a schema for the test record.</summary>
+    private SchemaRoot Schema(bool includeRetired = true) {
+      SchemaRoot schema = ModelReader.GetSchema(new Type[] { typeof(TestRecord) }, true);
+      if (!includeRetired) {
+        EntitySchema entity = schema.Entities.Single((item) => item.Name == nameof(TestRecord));
+        entity.Fields = entity.Fields.Where((field) => field.Name != nameof(TestRecord.Retired)).ToArray();
+      }
+      return schema;
+    }
+
+    /// <summary>Constructs an independent client against the same AFS directory.</summary>
+    private FilesystemRepository<TestRecord, int> Open(bool includeRetired = true) {
+      FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema(includeRetired));
+      return context.Repo<TestRecord, int>();
+    }
+
+    /// <summary>Verifies that disjoint concurrent edits survive independently published versions.</summary>
+    [TestMethod]
+    public void ConcurrentDisjointUpdates() {
+      FilesystemRepository<TestRecord, int> first = this.Open();
+      FilesystemRepository<TestRecord, int> second = this.Open();
+      Assert.AreEqual(42, first.TryAddEntity(new TestRecord { Id = 42, Left = "old", Right = "old" }));
+      TestRecord a = first.GetEntitiesByKey(new int[] { 42 })[0];
+      TestRecord b = second.GetEntitiesByKey(new int[] { 42 })[0];
+      a.Left = "A";
+      b.Right = "B";
+      first.TryUpdateEntity(a);
+      second.TryUpdateEntity(b);
+      TestRecord result = this.Open().GetEntitiesByKey(new int[] { 42 })[0];
+      Assert.AreEqual("A", result.Left);
+      Assert.AreEqual("B", result.Right);
+      Assert.AreEqual(3, Directory.GetFiles(_Root, "*.json", SearchOption.AllDirectories).Length);
+    }
+
+    /// <summary>Verifies that incompatible edits do not silently select a winner.</summary>
+    [TestMethod]
+    public void ConcurrentSameFieldConflict() {
+      FilesystemRepository<TestRecord, int> first = this.Open();
+      FilesystemRepository<TestRecord, int> second = this.Open();
+      first.TryAddEntity(new TestRecord { Id = 42, Left = "old" });
+      TestRecord a = first.GetEntitiesByKey(new int[] { 42 })[0];
+      TestRecord b = second.GetEntitiesByKey(new int[] { 42 })[0];
+      a.Left = "A";
+      b.Left = "B";
+      first.TryUpdateEntity(a);
+      second.TryUpdateEntity(b);
+      Assert.ThrowsException<EntityConflictException>(() => this.Open().GetEntitiesByKey(new int[] { 42 }));
+    }
+
+    /// <summary>Verifies hidden fields remain stored across schema projections.</summary>
+    [TestMethod]
+    public void RetiredFieldsSurvive() {
+      this.Open().TryAddEntity(new TestRecord { Id = 42, Left = "old", Retired = "keep" });
+      FilesystemRepository<TestRecord, int> current = this.Open(false);
+      TestRecord entity = current.GetEntitiesByKey(new int[] { 42 })[0];
+      Assert.IsNull(entity.Retired);
+      entity.Left = "new";
+      current.TryUpdateEntity(entity);
+      TestRecord restored = this.Open().GetEntitiesByKey(new int[] { 42 })[0];
+      Assert.AreEqual("keep", restored.Retired);
+      Assert.AreEqual("new", restored.Left);
+    }
+
+    /// <summary>Verifies explicit patches and tombstones with ordered missing slots.</summary>
+    [TestMethod]
+    public void PatchAndDelete() {
+      FilesystemRepository<TestRecord, int> repository = this.Open();
+      repository.TryAddEntity(new TestRecord { Id = 42, Left = "old" });
+      repository.TryUpdateEntityFields(new Dictionary<string, object> { { "Id", 42 }, { "Left", "new" } });
+      TestRecord[] records = repository.GetEntitiesByKey(new int[] { 99, 42, 42 });
+      Assert.IsNull(records[0]);
+      Assert.AreEqual("new", records[1].Left);
+      Assert.AreEqual("new", records[2].Left);
+      CollectionAssert.AreEqual(new int[] { 42 }, repository.TryDeleteEntities(new int[] { 42 }));
+      Assert.IsNull(this.Open().GetEntitiesByKey(new int[] { 42 })[0]);
+    }
+
+    /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
+    [TestMethod]
+    public void DamagedVersionFailsClosed() {
+      FilesystemRepository<TestRecord, int> repository = this.Open();
+      repository.TryAddEntity(new TestRecord { Id = 42 });
+      string file = Directory.GetFiles(_Root, "*.json", SearchOption.AllDirectories).Single();
+      File.WriteAllText(file, "{}");
+      Assert.ThrowsException<InvalidDataException>(() => this.Open().GetEntitiesByKey(new int[] { 42 }));
+    }
+  }
+
+  [PrimaryIdentity("PK")]
+  [PropertyGroup("PK", nameof(TestRecord.Id))]
+  public class TestRecord {
+    private int _Id;
+    private string _Left;
+    private string _Right;
+    private string _Retired;
+    public int Id { get { return _Id; } set { _Id = value; } }
+    public string Left { get { return _Left; } set { _Left = value; } }
+    public string Right { get { return _Right; } set { _Right = value; } }
+    public string Retired { get { return _Retired; } set { _Retired = value; } }
+  }
+}

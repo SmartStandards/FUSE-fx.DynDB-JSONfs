@@ -30,12 +30,12 @@ namespace System.Data.Fuse.JsonFileEngine {
     }
 
     /// <summary>Scans record areas; no persistent global index is maintained.</summary>
-    internal JObject[] ReadAll() {
-      List<JObject> result = new List<JObject>();
+    internal KeyValuePair<JObject, string[]>[] ReadAll() {
+      List<KeyValuePair<JObject, string[]>> result = new List<KeyValuePair<JObject, string[]>>();
       foreach (string area in _Storage.ListAreas(_Area)) {
         string[] heads;
         JObject data = this.ReadArea(area, null, out heads);
-        if (data != null) { result.Add(data); }
+        if (data != null) { result.Add(new KeyValuePair<JObject, string[]>(data, heads)); }
       }
       return result.ToArray();
     }

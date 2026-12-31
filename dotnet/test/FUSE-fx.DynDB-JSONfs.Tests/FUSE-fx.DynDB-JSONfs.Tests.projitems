@@ -9,7 +9,6 @@
     <Import_RootNamespace>Lib</Import_RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="$(MSBuildThisFileDirectory)DynDbTests.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)PoC2\JsonDbEngine.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)VersionedDatabaseTests.cs" />
   </ItemGroup>
 </Project>

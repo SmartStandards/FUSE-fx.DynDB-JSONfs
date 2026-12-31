@@ -113,9 +113,8 @@ namespace System.Data.Fuse.JsonFileEngine {
         throw new NotSupportedException("Nonempty FUSE filters require the shared evaluator integration.");
       }
       List<TEntity> entities = new List<TEntity>();
-      foreach (JObject document in _Store.ReadAll()) {
-        TEntity entity = this.Project(document).ToObject<TEntity>();
-        entities.Add(this.Load(_KeySelector(entity)));
+      foreach (KeyValuePair<JObject, string[]> document in _Store.ReadAll()) {
+        entities.Add(this.Materialize(document.Key, document.Value));
       }
       return entities.Where((entity) => entity != null).AsQueryable().ApplySorting(sortedBy).ApplyPaging(limit, skip).ToArray();
     }
@@ -209,7 +208,8 @@ namespace System.Data.Fuse.JsonFileEngine {
         }
       }
       _Store.Publish(keyToken, original, merged, heads);
-      return this.Load(key);
+      // Refreshing on a later read discovers competing publications. Return the accepted local projection.
+      return this.Project(merged).ToObject<TEntity>();
     }
 
     /// <summary>Publishes a full entity update or creates a new record.</summary>

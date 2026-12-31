@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Data.ModelDescription;
 using System.IO.Abstraction;
+using System.Linq;
+using System.Globalization;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -23,6 +25,21 @@ namespace System.Data.Fuse.JsonFileEngine {
       JObject snapshot = JObject.FromObject(schema);
       _Schema = snapshot.ToObject<SchemaRoot>();
       _SchemaId = VersionCodec.Hash(VersionCodec.Canonical(snapshot).ToString(Formatting.None));
+    }
+
+    /// <summary>Persists the configured schema as an immutable version. Call during explicit database installation or schema registration.</summary>
+    public void RegisterSchema() {
+      string area = _Root + "/schemas/" + _SchemaId;
+      JObject document = JObject.FromObject(_Schema);
+      foreach (string file in _Storage.List(area)) {
+        JObject stored = VersionCodec.Decode(_Storage.Read(file));
+        if (!JToken.DeepEquals(VersionCodec.Canonical(stored), VersionCodec.Canonical(document))) {
+          throw new InvalidOperationException("Schema identity collision.");
+        }
+        return;
+      }
+      string name = DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffffffZ", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N") + ".json";
+      _Storage.Publish(area + "/" + name, VersionCodec.Encode(document));
     }
 
     /// <summary>Returns a detached copy of the active schema.</summary>
