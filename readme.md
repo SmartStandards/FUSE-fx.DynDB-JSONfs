@@ -34,3 +34,13 @@ Pass `useBatchedInventory: true` to FilesystemAccessContext only for a provider 
 ### Diagnostics
 
 `context.GetDiagnostics()` returns cumulative counters for one context, shared by typed and native repositories. Compare before/after snapshots to measure listing calls, version reads, bytes, acknowledged publications, cache hits, graph resolutions and native predicate exclusions. No record payloads or credentials are logged. Counter snapshots are individually atomic but not transactional; AFS contract calls are not equivalent to physical network requests.
+
+### Scale benchmarks
+
+Run the isolated workload from the repository root:
+
+```powershell
+dotnet run --project dotnet/test/FUSE-fx.DynDB-JSONfs.Benchmarks/FUSE-fx.DynDB-JSONfs.Benchmarks.csproj -c Release -- 1000
+```
+
+Use 10000 or 100000 for larger workloads. An optional second argument is an existing local or mounted filesystem parent directory. Only a newly generated benchmark child directory is populated and deleted. Supply the existing FuseSourceRoot MSBuild switch if the required NuGet package is unavailable. The benchmark emits JSON lines with elapsed times, counts and diagnostic deltas; no timing thresholds. CI runs the 1k workload, and the manually triggered scale workflow stores logs as an artifact. Real OneDrive tests require separate provider setup. Fixed cache budgets are held constant across scales.

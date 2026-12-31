@@ -1,0 +1,38 @@
+name: JSONfs scale benchmarks
+on:
+  workflow_dispatch:
+    inputs:
+      records:
+        description: Record count
+        type: choice
+        options:
+          - '1000'
+          - '10000'
+          - '100000'
+        default: '10000'
+jobs:
+  benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SmartStandards/FUSE-fx.RepositoryContract
+          ref: 681faa5ac33ba1d6ed911f795c36c786b15ffdea
+          path: .fuse-source
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Run benchmark
+        shell: pwsh
+        env:
+          RECORDS: ${{ inputs.records }}
+        run: |
+          dotnet run --project dotnet/test/FUSE-fx.DynDB-JSONfs.Benchmarks/FUSE-fx.DynDB-JSONfs.Benchmarks.csproj -c Release "-p:FuseSourceRoot=$env:GITHUB_WORKSPACE/.fuse-source" -- $env:RECORDS | Tee-Object -FilePath benchmark.jsonl
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jsonfs-benchmark
+          path: benchmark.jsonl

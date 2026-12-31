@@ -46,4 +46,6 @@ jobs:
           dotnet test dotnet/test/FUSE-fx.DynDB-JSONfs.Tests.net48/FUSE-fx.DynDB-JSONfs.Tests.net48.csproj -c Release @options
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet build dotnet/src/FUSE-fx.DynDB-JSONfs.net10.0/FUSE-fx.DynDB-JSONfs.net10.0.csproj -c Release @options
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project dotnet/test/FUSE-fx.DynDB-JSONfs.Benchmarks/FUSE-fx.DynDB-JSONfs.Benchmarks.csproj -c Release @options -- 1000
           exit $LASTEXITCODE
