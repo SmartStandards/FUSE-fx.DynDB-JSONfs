@@ -1,17 +1,21 @@
 ---
 name: jsonfs-database-engine
-description: Guide development of the standalone AFS-backed JSON database engine, read acceleration, write caching, durability and FUSE repository compliance.
+description: Guide development of the decentralized AFS-backed JSON database engine, immutable versions, causal merge, retention, schema evolution, performance and FUSE repository compliance.
 ---
 
 # JSON filesystem database engine
 
-Read doc/epics/epic-jsonfs-database-engine.md before implementing. This is planned work, not implemented functionality.
+Read doc/epics/epic-jsonfs-database-engine.md before implementing. This is the normative consolidated design; earlier mutable overwrite / mandatory coordinator proposals are superseded. Planned functionality, not an implemented guarantee.
 
-- JSONfs is a first-class primary database as well as a possible backup store. Independent Git repository and NuGet package.
-- Use original FUSE IRepository<TEntity,TKey> contract and schema/query semantics. All persistent access through AFS; no direct System.IO path bypass. Newtonsoft.Json.
-- Database-owned read acceleration and write policy: evaluate existing caches, indexed in-memory model, Effort and alternatives before selecting dependencies. Cache is never an independent durable authority.
-- All write-behind queues, retry, batching, backpressure, journal, replay and flush belong inside JSONfs. Synchronous public APIs; controlled internal worker without async/await. Write-through and durable versus explicitly volatile buffering must have documented acknowledgement boundaries.
-- Preserve read-your-writes, ordered updates, deletes, key changes, dirty data and crash recovery. Provider durability is not assumed; AFS overwrite truncates on begin. Use a recoverable protocol or reject unsupported guarantees.
-- Companion AFS performance epic: https://github.com/KornSW/AbstractFileSystem/blob/master/doc/epics/epic-high-frequency-storage.md . AFS optimizes its providers internally without extending IAfsRepository. Use exact keys and exact Directory listings where applicable; distinguish full-path and area glob semantics.
-- Companion synchronous replication epic: https://github.com/SmartStandards/FUSE-fx.RepositoryContract/blob/master/doc/epics/epic-repository-replication.md . No dependency on replicator internals and no duplicate queue there.
-- Audit existing JsonFileEngine experiments before replacing them. Benchmark local/SMB and memory models; conformance, crash and recovery tests mandatory. Follow SmartStandards development conventions.
+- JSONfs is a first-class primary database and backup store. Retain independent repository, NuGet identity and useful entry points; remove experimental legacy code without compatibility requirements. Deliver usable vertical slices rapidly.
+- Original synchronous FUSE IRepository<TEntity,TKey>; existing schema/query semantics; Newtonsoft.Json; all persistent access through unchanged IAfsRepository. No direct filesystem bypass, no async/await, no mandatory central writer service.
+- Multiple independent writers are normal. Publish immutable uniquely named full JSON versions per logical entity, with parent IDs, stable mutation IDs, explicit changed-field intent, schema ID and integrity checksum. Never overwrite an existing version. Timestamps are sorting hints, not causality. One live checkpoint per record is a steady-state goal, not a hard invariant.
+- Resolve version DAG and causal coverage; merge disjoint changes and identical replacements, report conflicting same-field changes explicitly. Preserve unknown/retired fields, nested data, null vs absent, tombstones and mutation identity. Never infer intent from stale detached DTOs; explicit base/patch API or documented blind update policy.
+- Provider-acknowledged publication is not immediate global reconciliation or durable fsync. Incomplete files, delayed listings, uncertain uploads and duplicate retries require explicit handling. Do not promise strict uniqueness, cross-record atomicity or linearizability without real coordination.
+- Retention initially OFF. Age alone never authorizes deletion. Prove surviving checkpoint coverage, late-writer policy, dedup and tombstone protection before enabling destructive GC. Conservative maintenance GC first; no independent destructive compaction without proof.
+- Minimize remote calls: exact record area listing, cache validated versions, read only unknown candidates, one create/push for normal publication, skip no-ops, defer reconciliation and GC according to explicit freshness policy. No mandatory per-write logs, lock files, heartbeat, journal or index persistence. Measure actual provider requests, particularly OneDrive.
+- Database-owned cache, index and optional bounded write-behind; immutable versions already act as remote history. Evaluate FUSE helpers and Effort/alternatives without unapproved dependencies. No duplicate cross-cutting infrastructure.
+- Persist versioned FUSE schema; full JObject authoritative, typed projection hides inactive fields without destroying them. Incompatible migration explicit; no automatic mass rewrite.
+- Companion AFS performance epic: https://github.com/KornSW/AbstractFileSystem/blob/master/doc/epics/epic-high-frequency-storage.md . AFS optimizes provider internals; no contract changes in this repo.
+- Companion replication epic: https://github.com/SmartStandards/FUSE-fx.RepositoryContract/blob/master/doc/epics/epic-repository-replication.md . No replication-specific queue outside JSONfs.
+- Conformance, two-independent-writer, causal merge, late writer, failure, retention and request-budget tests mandatory. Follow SmartStandards conventions; no unverified completion claims.
