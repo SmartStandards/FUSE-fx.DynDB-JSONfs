@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: SmartStandards/FUSE-fx.RepositoryContract
-          ref: 4fc037c8202476393fbfd142faef14bfa0ebc767
+          ref: 681faa5ac33ba1d6ed911f795c36c786b15ffdea
           path: .fuse-source
       - uses: actions/setup-dotnet@v4
         with:

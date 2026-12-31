@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Data.Fuse.LinqSupport;
 using System.Runtime.CompilerServices;
 using Newtonsoft.Json.Linq;
@@ -79,16 +80,63 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Executes canonical structured predicates directly over JSON records.</summary>
     internal KeyValuePair<JObject, string[]>[] Scan(ExpressionTree filter, string[] sortedBy, int limit, int skip) {
-      if (sortedBy != null && sortedBy.Length != 0) {
-        throw new NotSupportedException("Native sorting requires the shared schema-driven FUSE sorting helper.");
-      }
       IEnumerable<KeyValuePair<JObject, string[]>> rows = _Store.ReadAll();
       if (filter != null) {
         Func<JObject, bool> predicate = ExpressionTreeMapper.BuildLinqExpressionFromTree<JObject>(
           filter, true, _Mapper.BuildFieldAccess).Compile();
         rows = rows.Where((row) => predicate(row.Key));
       }
-      return rows.ApplyPaging(limit, skip).ToArray();
+      return this.OrderAndPage(rows, sortedBy, limit, skip);
+    }
+
+    /// <summary>Applies the shared FUSE sorting grammar and typed comparators to resolved JSON rows.</summary>
+    private KeyValuePair<JObject, string[]>[] OrderAndPage(IEnumerable<KeyValuePair<JObject, string[]>> rows, string[] sortedBy, int limit, int skip) {
+      // The record accessor works on JObject; substitute its parameter with the row's document.
+      return rows.ApplySorting(sortedBy, this.BuildRowFieldAccess).ApplyPaging(limit, skip).ToArray();
+    }
+
+    /// <summary>Adapts the schema field expression to the storage row without materializing a fieldbag.</summary>
+    private Expression BuildRowFieldAccess(ParameterExpression row, string field) {
+      ParameterExpression document = Expression.Parameter(typeof(JObject), "document");
+      Expression access = _Mapper.BuildFieldAccess(document, field);
+      return new RowParameterVisitor(document, Expression.Property(row, "Key")).Visit(access);
+    }
+
+    private sealed class RowParameterVisitor : ExpressionVisitor {
+      private readonly ParameterExpression _Parameter;
+      private readonly Expression _Replacement;
+      /// <summary>Replaces the document parameter with a row accessor.</summary>
+      internal RowParameterVisitor(ParameterExpression parameter, Expression replacement) {
+        _Parameter = parameter;
+        _Replacement = replacement;
+      }
+      /// <summary>Substitutes only the designated parameter.</summary>
+      protected override Expression VisitParameter(ParameterExpression node) {
+        if (node == _Parameter) { return _Replacement; }
+        return base.VisitParameter(node);
+      }
+    }
+
+    /// <summary>Executes canonical FUSE text search over schema-defined fields.</summary>
+    internal KeyValuePair<JObject, string[]>[] Search(string text, string[] sortedBy, int limit, int skip) {
+      Func<JObject, bool> predicate = TextualSearchExpressionHelper.BuildSearchExpression<JObject>(
+        text, _Mapper.SearchFields(), _Mapper.BuildFieldAccess).Compile();
+      return this.OrderAndPage(_Store.ReadAll().Where((row) => predicate(row.Key)), sortedBy, limit, skip);
+    }
+
+    /// <summary>Returns native search results with tracked causal bases.</summary>
+    internal object[] SearchEntities(string text, string[] sortedBy, int limit, int skip) {
+      return this.Search(text, sortedBy, limit, skip).Select((row) => (object)this.Materialize(row.Key, row.Value)).ToArray();
+    }
+
+    /// <summary>Returns selected fields of matching records.</summary>
+    internal Dictionary<string, object>[] SearchFields(string text, string[] fields, string[] sortedBy, int limit, int skip) {
+      return this.Search(text, sortedBy, limit, skip).Select((row) => _Mapper.Project(row.Key, fields)).ToArray();
+    }
+
+    /// <summary>Returns references of matching records.</summary>
+    internal EntityRef[] SearchRefs(string text, string[] sortedBy, int limit, int skip) {
+      return this.Search(text, sortedBy, limit, skip).Select((row) => _Mapper.Reference(row.Key)).ToArray();
     }
 
     /// <summary>Materializes native fieldbags for an unfiltered scan.</summary>

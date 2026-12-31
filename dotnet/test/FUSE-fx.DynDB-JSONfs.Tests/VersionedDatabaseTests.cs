@@ -298,6 +298,31 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.AreEqual(expected.Length, native.Count(nameof(TestRecord), filter));
     }
 
+    /// <summary>Compares native and typed multi-field sorting, paging and scalar text search.</summary>
+    [TestMethod]
+    public void NativeSearchAndSortingParity() {
+      FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema());
+      FilesystemRepository<TestRecord, int> typed = context.Repo<TestRecord, int>();
+      IUniversalRepository native = context.UniversalRepo();
+      foreach (TestRecord record in new TestRecord[] {
+        new TestRecord { Id = 1, Left = "Alpha", Right = "group" },
+        new TestRecord { Id = 2, Left = "Alpha", Right = "group" },
+        new TestRecord { Id = 3, Left = "Beta", Right = "group" },
+        new TestRecord { Id = 4, Left = null, Right = "other" }
+      }) { typed.TryAddEntity(record); }
+      string[] sort = new string[] { " Right ", " ^Id " };
+      foreach (string search in new string[] { "Alpha", "alpha", "group", "2", "missing", "", null }) {
+        int[] expected = typed.GetEntitiesBySearchExpression(search, sort, 2, 0).Select((row) => row.Id).ToArray();
+        int[] actual = native.GetEntityFieldsBySearchExpression(nameof(TestRecord), search, new string[] { "Id" }, sort, 2, 0)
+          .Select((row) => (int)row["Id"]).ToArray();
+        CollectionAssert.AreEqual(expected, actual);
+        Assert.AreEqual(typed.CountBySearchExpression(search), native.CountBySearchExpression(nameof(TestRecord), search));
+      }
+      CollectionAssert.AreEqual(
+        typed.GetEntities(null, sort, 2, 1).Select((row) => row.Id).ToArray(),
+        native.GetEntityFields(nameof(TestRecord), null, new string[] { "Id" }, sort, 2, 1).Select((row) => (int)row["Id"]).ToArray());
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

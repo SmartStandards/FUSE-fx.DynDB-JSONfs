@@ -28,7 +28,7 @@ namespace System.Data.Fuse.JsonFileEngine {
         Func<TEntity, bool> predicate = ExpressionTreeMapper.BuildLinqExpressionFromTree<TEntity>(filter, true).Compile();
         result = result.Where(predicate);
       }
-      return result.ApplySorting(sortedBy).ApplyPaging(limit, skip).ToArray();
+      return result.AsQueryable().ApplySorting(sortedBy).ApplyPaging(limit, skip).ToArray();
     }
 
     /// <summary>Rejects inactive root fields before invoking the canonical evaluator.</summary>
@@ -53,7 +53,13 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// <summary>Validates sorting without changing the FUSE sort grammar.</summary>
     private void ValidateSort(string[] sortedBy) {
       if (sortedBy == null) { return; }
-      foreach (string field in sortedBy) { this.ValidateField(field.TrimStart('^')); }
+      foreach (string field in sortedBy) {
+        string path;
+        bool descending;
+        if (RepositoryExpressionExtensions.TryParseSortField(field, out path, out descending)) {
+          this.ValidateField(path);
+        }
+      }
     }
 
     /// <summary>Uses the original FUSE textual search, sorting and paging semantics.</summary>

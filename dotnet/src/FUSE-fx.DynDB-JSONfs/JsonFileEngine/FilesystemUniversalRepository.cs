@@ -40,7 +40,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       return new RepositoryCapabilities {
         CanReadContent = true, CanAddNewEntities = true, CanUpdateContent = true, CanDeleteEntities = true,
         RequiresExternalKeys = true, SupportsMassupdate = false, SupportsKeyUpdate = false,
-        SupportsStringBasedSearchExpressions = false
+        SupportsStringBasedSearchExpressions = true
       };
     }
     /// <summary>Lists all schema entities, whether or not a record exists.</summary>
@@ -83,14 +83,14 @@ namespace System.Data.Fuse.JsonFileEngine {
     public Dictionary<string, object> TryUpdateEntityFields(string entityName, Dictionary<string, object> fields) { return this.Entity(entityName).Patch(fields, false); }
     /// <summary>Publishes tombstones for visible entities.</summary>
     public object[] TryDeleteEntities(string entityName, object[] keysToDelete) { return this.Entity(entityName).Delete(keysToDelete); }
-    /// <summary>Native textual search requires canonical upstream support.</summary>
-    public object[] GetEntitiesBySearchExpression(string entityName, string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) { throw new NotSupportedException(); }
-    /// <summary>Native textual search requires canonical upstream support.</summary>
-    public EntityRef[] GetEntityRefsBySearchExpression(string entityName, string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) { throw new NotSupportedException(); }
-    /// <summary>Native textual search requires canonical upstream support.</summary>
-    public Dictionary<string, object>[] GetEntityFieldsBySearchExpression(string entityName, string searchExpression, string[] includedFieldNames, string[] sortedBy, int limit = 500, int skip = 0) { throw new NotSupportedException(); }
-    /// <summary>Native textual search requires canonical upstream support.</summary>
-    public int CountBySearchExpression(string entityName, string searchExpression) { throw new NotSupportedException(); }
+    /// <summary>Executes the shared FUSE text-search pipeline.</summary>
+    public object[] GetEntitiesBySearchExpression(string entityName, string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) { return this.Entity(entityName).SearchEntities(searchExpression, sortedBy, limit, skip); }
+    /// <summary>Executes the shared FUSE text-search pipeline.</summary>
+    public EntityRef[] GetEntityRefsBySearchExpression(string entityName, string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) { return this.Entity(entityName).SearchRefs(searchExpression, sortedBy, limit, skip); }
+    /// <summary>Executes the shared FUSE text-search pipeline.</summary>
+    public Dictionary<string, object>[] GetEntityFieldsBySearchExpression(string entityName, string searchExpression, string[] includedFieldNames, string[] sortedBy, int limit = 500, int skip = 0) { return this.Entity(entityName).SearchFields(searchExpression, includedFieldNames, sortedBy, limit, skip); }
+    /// <summary>Executes the shared FUSE text-search pipeline.</summary>
+    public int CountBySearchExpression(string entityName, string searchExpression) { return this.Entity(entityName).Search(searchExpression, new string[0], 0, 0).Length; }
     /// <summary>Bulk mutation support is pending.</summary>
     public object[] MassupdateByKeys(string entityName, object[] keysToUpdate, Dictionary<string, object> fields) { throw new NotSupportedException(); }
     /// <summary>Bulk mutation support is pending.</summary>

@@ -5,6 +5,7 @@ using System.Data.ModelDescription;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.ComponentModel.DataAnnotations;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -88,6 +89,29 @@ namespace System.Data.Fuse.JsonFileEngine {
         return Activator.CreateInstance(type);
       }
       return value;
+    }
+
+    /// <summary>Returns effective search metadata from the active runtime schema.
+    /// Explicit nonzero filterability takes precedence; absent metadata uses the
+    /// FUSE default for otherwise unannotated records. System-internal fields are excluded.
+    /// </summary>
+    internal KeyValuePair<string, Filterability>[] SearchFields() {
+      bool explicitSelection = _Fields.Values.Any((field) => field.Filterable != 0);
+      List<KeyValuePair<string, Filterability>> result = new List<KeyValuePair<string, Filterability>>();
+      foreach (FieldSchema field in _Fields.Values) {
+        if (field.SystemInternal) { continue; }
+        Type type;
+        if (!_ScalarTypes.TryGetValue(field.Type, out type)) { continue; }
+        Filterability mode = (Filterability)field.Filterable;
+        if (!explicitSelection) {
+          mode = Filterability.ExactMatch;
+          if (type == typeof(string)) { mode = Filterability.Substring; }
+        }
+        if (mode != Filterability.None) {
+          result.Add(new KeyValuePair<string, Filterability>(field.Name, mode));
+        }
+      }
+      return result.ToArray();
     }
 
     /// <summary>Normalizes an incoming scalar or ordered FUSE composite key.</summary>
