@@ -23,3 +23,6 @@ Dictionary<string, object>[] rows = native.GetEntityFieldsByKey(
 ```
 
 No entity CLR class or typed facade is needed. Native keyed CRUD, references and unfiltered scans are implemented; structured filters, sorting, text search and bulk updates await shared schema-driven FUSE support. Scalar schema types are explicitly supported; complex field types and full constraint semantics remain open.
+
+## Temporary upstream source build
+If the required FUSE package has not been published, clone FUSE-fx.RepositoryContract alongside this repository and pass `-p:FuseSourceRoot=<absolute-checkout-path>` to dotnet build/test. The project reference compiles the corresponding framework target directly. Normal builds use NuGet; do not publish packages from temporary source builds. CI pins the upstream source revision for reproducibility.

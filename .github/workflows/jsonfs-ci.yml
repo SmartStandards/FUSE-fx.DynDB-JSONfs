@@ -8,11 +8,35 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: SmartStandards/FUSE-fx.RepositoryContract
+          ref: 8de837d00c4b7b91057ea471368e790659c3ff8f
+          path: .fuse-source
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
             8.0.x
             10.0.x
-      - run: dotnet test dotnet/test/FUSE-fx.DynDB-JSONfs.Tests.net8.0/FUSE-fx.DynDB-JSONfs.Tests.net8.0.csproj -c Release
-      - run: dotnet test dotnet/test/FUSE-fx.DynDB-JSONfs.Tests.net48/FUSE-fx.DynDB-JSONfs.Tests.net48.csproj -c Release
-      - run: dotnet build dotnet/src/FUSE-fx.DynDB-JSONfs.net10.0/FUSE-fx.DynDB-JSONfs.net10.0.csproj -c Release
+      - name: Test released package first, fall back to pinned source
+        shell: pwsh
+        run: |
+          dotnet restore dotnet/test/FUSE-fx.DynDB-JSONfs.Tests.net8.0/FUSE-fx.DynDB-JSONfs.Tests.net8.0.csproj
+          if ($LASTEXITCODE -eq 0) {
+            "FUSE_BUILD_MODE=package" >> $env:GITHUB_ENV
+          } else {
+            "FUSE_BUILD_MODE=source" >> $env:GITHUB_ENV
+          }
+      - name: Build and test all targets
+        shell: pwsh
+        run: |
+          $options = @()
+          if ($env:FUSE_BUILD_MODE -eq "source") {
+            $options += "-p:FuseSourceRoot=$env:GITHUB_WORKSPACE/.fuse-source"
+          }
+          dotnet test dotnet/test/FUSE-fx.DynDB-JSONfs.Tests.net8.0/FUSE-fx.DynDB-JSONfs.Tests.net8.0.csproj -c Release @options
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test dotnet/test/FUSE-fx.DynDB-JSONfs.Tests.net48/FUSE-fx.DynDB-JSONfs.Tests.net48.csproj -c Release @options
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build dotnet/src/FUSE-fx.DynDB-JSONfs.net10.0/FUSE-fx.DynDB-JSONfs.net10.0.csproj -c Release @options
+          exit $LASTEXITCODE
