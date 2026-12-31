@@ -69,13 +69,14 @@ namespace System.Data.Fuse.JsonFileEngine {
     }
 
     /// <summary>Publishes a complete snapshot or tombstone with its causal parents.</summary>
-    internal string[] Publish(JToken key, JObject previous, JObject data, string[] parents, bool force = false) {
+    internal string[] Publish(JToken key, JObject previous, JObject data, string[] parents, bool force = false, string kind = "mutation") {
       if (!force && parents.Length > 0 && JToken.DeepEquals(previous, data)) { return parents; }
       string id = Guid.NewGuid().ToString("N");
       JObject payload = new JObject();
       payload.Add("format", 1);
       payload.Add("id", id);
       payload.Add("mutationId", id);
+      payload.Add("kind", kind);
       payload.Add("key", key.DeepClone());
       payload.Add("schemaId", _SchemaId);
       payload.Add("parents", new JArray(parents));

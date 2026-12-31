@@ -156,6 +156,43 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.AreEqual("B", second.GetEntitiesByKey(new int[] { 42 })[0].Left);
     }
 
+    /// <summary>A revert is a causal assignment, not an unchanged field.</summary>
+    [TestMethod]
+    public void RevertConflictsWithConcurrentEdit() {
+      FilesystemRepository<TestRecord, int> first = this.Open();
+      FilesystemRepository<TestRecord, int> second = this.Open();
+      first.TryAddEntity(new TestRecord { Id = 42, Left = "old" });
+      TestRecord a = first.GetEntitiesByKey(new int[] { 42 })[0];
+      TestRecord b = second.GetEntitiesByKey(new int[] { 42 })[0];
+      a.Left = "temporary";
+      first.TryUpdateEntity(a);
+      a.Left = "old";
+      first.TryUpdateEntity(a);
+      b.Left = "other";
+      second.TryUpdateEntity(b);
+      Assert.ThrowsException<EntityConflictException>(() => this.Open().GetEntitiesByKey(new int[] { 42 }));
+    }
+
+    /// <summary>Field resolution keeps disjoint changes from both branches.</summary>
+    [TestMethod]
+    public void FieldResolutionPreservesDisjointChanges() {
+      FilesystemRepository<TestRecord, int> first = this.Open();
+      FilesystemRepository<TestRecord, int> second = this.Open();
+      first.TryAddEntity(new TestRecord { Id = 42, Left = "old" });
+      TestRecord a = first.GetEntitiesByKey(new int[] { 42 })[0];
+      TestRecord b = second.GetEntitiesByKey(new int[] { 42 })[0];
+      a.Left = "A";
+      a.Right = "keep";
+      b.Left = "B";
+      first.TryUpdateEntity(a);
+      second.TryUpdateEntity(b);
+      string[] heads = first.InspectHeads(42).Select((head) => (string)head["id"]).ToArray();
+      first.ResolveFields(42, heads, new Dictionary<string, object> { { "Left", "chosen" } });
+      TestRecord result = this.Open().GetEntitiesByKey(new int[] { 42 })[0];
+      Assert.AreEqual("chosen", result.Left);
+      Assert.AreEqual("keep", result.Right);
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

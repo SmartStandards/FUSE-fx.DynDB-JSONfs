@@ -291,7 +291,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       string[] heads;
       JObject data = _Store.Read(token, out heads);
       if (heads.Length < 2) { return false; }
-      _Store.Publish(token, data, data, heads, true);
+      _Store.Publish(token, data, data, heads, true, "checkpoint");
       return true;
     }
 
@@ -316,7 +316,29 @@ namespace System.Data.Fuse.JsonFileEngine {
           }
         }
       }
-      _Store.Publish(this.Key(key), null, data, actual, true);
+      _Store.Publish(this.Key(key), null, data, actual, true, "resolution");
+    }
+
+    /// <summary>Resolves visible branches by explicitly supplying the desired values of conflicting fields.
+    /// Nonconflicting changes are preserved; conflicting fields must be supplied by the caller.</summary>
+    public void ResolveFields(TKey key, string[] expectedHeads, Dictionary<string, object> resolutions) {
+      JToken token = this.Key(key);
+      JObject[] versions = _Store.ReadVersions(_Store.GetArea(token), token);
+      string[] heads;
+      VersionGraph.Resolve(versions, out heads, true);
+      if (heads.Length < 2 || !heads.SequenceEqual(expectedHeads.OrderBy((id) => id, StringComparer.Ordinal))) {
+        throw new EntityConflictException("The visible heads have changed; inspect again.");
+      }
+      foreach (string name in resolutions.Keys) {
+        if (!_Fields.Contains(name) || _KeyFields.Contains(name)) {
+          throw new ArgumentException("Cannot resolve inactive or key field: " + name);
+        }
+      }
+      JObject data = VersionGraph.ResolveFields(versions, JObject.FromObject(resolutions));
+      if (!JToken.DeepEquals(this.Key(_KeySelector(this.Project(data).ToObject<TEntity>())), token)) {
+        throw new InvalidOperationException("Resolution changes record identity.");
+      }
+      _Store.Publish(token, null, data, heads, true, "resolution");
     }
 
     /// <summary>Cross-key migration is deliberately unsupported.</summary>
