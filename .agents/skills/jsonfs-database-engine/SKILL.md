@@ -19,3 +19,5 @@ Read doc/epics/epic-jsonfs-database-engine.md before implementing. This is the n
 - Companion AFS performance epic: https://github.com/KornSW/AbstractFileSystem/blob/master/doc/epics/epic-high-frequency-storage.md . AFS optimizes provider internals; no contract changes in this repo.
 - Companion replication epic: https://github.com/SmartStandards/FUSE-fx.RepositoryContract/blob/master/doc/epics/epic-repository-replication.md . No replication-specific queue outside JSONfs.
 - Conformance, two-independent-writer, causal merge, late writer, failure, retention and request-budget tests mandatory. Follow SmartStandards conventions; no unverified completion claims.
+
+- Query semantics are owned by FUSE. Reuse its original public query/key/projection helpers; never copy or invent a second ExpressionTree evaluator. Request public entry points for internal helpers through the separate FUSE workstream. Use parity tests against FUSE implementations and verify any index candidate reduction is semantically equivalent before enabling it.

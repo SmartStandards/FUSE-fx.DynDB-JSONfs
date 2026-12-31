@@ -193,6 +193,43 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.AreEqual("keep", result.Right);
     }
 
+    /// <summary>Compares the query pipeline directly with FUSE's in-memory implementation.</summary>
+    [TestMethod]
+    public void TextSearchSortingPagingParity() {
+      FilesystemRepository<TestRecord, int> repository = this.Open();
+      System.Data.Fuse.Convenience.InMemoryRepository<TestRecord, int> reference =
+        new System.Data.Fuse.Convenience.InMemoryRepository<TestRecord, int>(this.Schema(), true);
+      foreach (TestRecord record in new TestRecord[] {
+        new TestRecord { Id = 1, Left = "Alpha" },
+        new TestRecord { Id = 2, Left = "alpha" },
+        new TestRecord { Id = 3, Left = "Beta" }
+      }) {
+        repository.TryAddEntity(record);
+        reference.TryAddEntity(new TestRecord { Id = record.Id, Left = record.Left });
+      }
+      foreach (string search in new string[] { "alpha", "Alpha", "Beta", "missing", "" }) {
+        string[] sort = new string[] { "^Id" };
+        CollectionAssert.AreEqual(
+          reference.GetEntitiesBySearchExpression(search, sort, 1, 0).Select((item) => item.Id).ToArray(),
+          repository.GetEntitiesBySearchExpression(search, sort, 1, 0).Select((item) => item.Id).ToArray());
+        Assert.AreEqual(reference.CountBySearchExpression(search), repository.CountBySearchExpression(search));
+      }
+      CollectionAssert.AreEqual(reference.GetEntities(null, new string[] { "^Id" }, 1, 1).Select((item) => item.Id).ToArray(),
+        repository.GetEntities(null, new string[] { "^Id" }, 1, 1).Select((item) => item.Id).ToArray());
+    }
+
+    /// <summary>Checks that projected values keep their original CLR types and missing slots.</summary>
+    [TestMethod]
+    public void ProjectionPreservesClrTypes() {
+      FilesystemRepository<TestRecord, int> repository = this.Open();
+      repository.TryAddEntity(new TestRecord { Id = 42, Left = "value" });
+      Dictionary<string, object>[] fields = repository.GetEntityFieldsByKey(new int[] { 99, 42 }, new string[] { "Id", "Left" });
+      Assert.IsNull(fields[0]);
+      Assert.IsInstanceOfType(fields[1]["Id"], typeof(int));
+      Assert.AreEqual(42, fields[1]["Id"]);
+      Assert.AreEqual("value", fields[1]["Left"]);
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

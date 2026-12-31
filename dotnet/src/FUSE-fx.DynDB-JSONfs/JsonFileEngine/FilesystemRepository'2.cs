@@ -17,6 +17,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly string[] _Fields;
     private readonly string[] _KeyFields;
     private readonly string _Origin;
+    private readonly EntityQueryEngine<TEntity> _QueryEngine;
     private readonly ConditionalWeakTable<TEntity, Snapshot> _Snapshots = new ConditionalWeakTable<TEntity, Snapshot>();
 
     private sealed class Snapshot {
@@ -41,6 +42,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       _Origin = origin;
       EntitySchema entity = schema.Entities.Single((item) => item.Name == typeof(TEntity).Name);
       _Fields = entity.Fields.Select((field) => field.Name).ToArray();
+      _QueryEngine = new EntityQueryEngine<TEntity>(_Fields);
       _KeyFields = entity.Indices.Single((index) => index.Name == entity.PrimaryKeyIndexName).MemberFieldNames;
       _KeySelector = ConversionHelper.GetKeyExtractor<TEntity, TKey>(schema);
     }
@@ -54,7 +56,7 @@ namespace System.Data.Fuse.JsonFileEngine {
         CanReadContent = true, CanAddNewEntities = true, CanUpdateContent = true,
         CanDeleteEntities = true, RequiresExternalKeys = true,
         SupportsMassupdate = false, SupportsKeyUpdate = false,
-        SupportsStringBasedSearchExpressions = false
+        SupportsStringBasedSearchExpressions = true
       };
     }
 
@@ -104,19 +106,14 @@ namespace System.Data.Fuse.JsonFileEngine {
       return keysToLoad.Select((key) => this.Load(key)).ToArray();
     }
 
-    /// <summary>Enumerates records and applies the shared FUSE sorting/paging functions.
-    /// Nonempty filters are rejected until the FUSE evaluator is publicly accessible.</summary>
+    /// <summary>Materializes detached resolved entities once per table query.</summary>
+    private TEntity[] LoadAll() {
+      return _Store.ReadAll().Select((document) => this.Materialize(document.Key, document.Value)).ToArray();
+    }
+
+    /// <summary>Executes the shared FUSE sorting and paging pipeline.</summary>
     public TEntity[] GetEntities(ExpressionTree filter, string[] sortedBy, int limit = 500, int skip = 0) {
-      if (filter != null && (filter.Negate || !filter.MatchAll ||
-        (filter.Predicates != null && filter.Predicates.Count != 0) ||
-        (filter.SubTree != null && filter.SubTree.Count != 0))) {
-        throw new NotSupportedException("Nonempty FUSE filters require the shared evaluator integration.");
-      }
-      List<TEntity> entities = new List<TEntity>();
-      foreach (KeyValuePair<JObject, string[]> document in _Store.ReadAll()) {
-        entities.Add(this.Materialize(document.Key, document.Value));
-      }
-      return entities.Where((entity) => entity != null).AsQueryable().ApplySorting(sortedBy).ApplyPaging(limit, skip).ToArray();
+      return _QueryEngine.Query(this.LoadAll(), filter, sortedBy, limit, skip);
     }
 
     /// <summary>Creates a FUSE entity reference.</summary>
@@ -125,17 +122,9 @@ namespace System.Data.Fuse.JsonFileEngine {
       return new EntityRef<TKey>(_KeySelector(entity), ConversionHelper.GetLabel(entity, _Schema));
     }
 
-    /// <summary>Projects requested active fields.</summary>
+    /// <summary>Projects active CLR fields without changing their types.</summary>
     private Dictionary<string, object> Fields(TEntity entity, string[] names) {
-      if (entity == null) { return null; }
-      JObject data = this.Serialize(entity);
-      Dictionary<string, object> fields = new Dictionary<string, object>();
-      foreach (string name in names) {
-        if (!_Fields.Contains(name)) { throw new ArgumentException("Unknown active field: " + name); }
-        JToken value = data[name];
-        fields.Add(name, value == null ? null : value.ToObject<object>());
-      }
-      return fields;
+      return _QueryEngine.Project(entity, names);
     }
 
     /// <summary>Queries entity references.</summary>
@@ -349,13 +338,21 @@ namespace System.Data.Fuse.JsonFileEngine {
     public TKey[] MassupdateByKeys(TKey[] keysToUpdate, Dictionary<string, object> fields) { throw new NotSupportedException(); }
     /// <summary>Text search is not yet supported.</summary>
     public TKey[] MassupdateBySearchExpression(string searchExpression, Dictionary<string, object> fields) { throw new NotSupportedException(); }
-    /// <summary>Text search is not yet supported.</summary>
-    public TEntity[] GetEntitiesBySearchExpression(string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) { throw new NotSupportedException(); }
-    /// <summary>Text search is not yet supported.</summary>
-    public EntityRef<TKey>[] GetEntityRefsBySearchExpression(string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) { throw new NotSupportedException(); }
-    /// <summary>Text search is not yet supported.</summary>
-    public Dictionary<string, object>[] GetEntityFieldsBySearchExpression(string searchExpression, string[] includedFieldNames, string[] sortedBy, int limit = 500, int skip = 0) { throw new NotSupportedException(); }
-    /// <summary>Text search is not yet supported.</summary>
-    public int CountBySearchExpression(string searchExpression) { throw new NotSupportedException(); }
+    /// <summary>Executes the original FUSE text search.</summary>
+    public TEntity[] GetEntitiesBySearchExpression(string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) {
+      return _QueryEngine.Search(this.LoadAll(), searchExpression, sortedBy, limit, skip);
+    }
+    /// <summary>Returns matching references in FUSE query order.</summary>
+    public EntityRef<TKey>[] GetEntityRefsBySearchExpression(string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) {
+      return this.GetEntitiesBySearchExpression(searchExpression, sortedBy, limit, skip).Select((entity) => this.Reference(entity)).ToArray();
+    }
+    /// <summary>Projects matching records after FUSE filtering, sorting and paging.</summary>
+    public Dictionary<string, object>[] GetEntityFieldsBySearchExpression(string searchExpression, string[] includedFieldNames, string[] sortedBy, int limit = 500, int skip = 0) {
+      return this.GetEntitiesBySearchExpression(searchExpression, sortedBy, limit, skip).Select((entity) => this.Fields(entity, includedFieldNames)).ToArray();
+    }
+    /// <summary>Counts all matching records using the original FUSE search.</summary>
+    public int CountBySearchExpression(string searchExpression) {
+      return this.GetEntitiesBySearchExpression(searchExpression, new string[0], int.MaxValue, 0).Length;
+    }
   }
 }
