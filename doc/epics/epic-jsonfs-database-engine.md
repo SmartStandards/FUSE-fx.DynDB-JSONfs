@@ -1,100 +1,154 @@
-# Epic: AFS-backed JSON filesystem database engine
+# Epic: Decentralized versioned JSON filesystem database
 
-Status: planned, not implemented. Architecture agreed 2026-12-31.
-Companion: [Synchronous replication](https://github.com/SmartStandards/FUSE-fx.RepositoryContract/blob/master/doc/epics/epic-repository-replication.md).
-Storage performance companion: [AFS fast paths](https://github.com/KornSW/AbstractFileSystem/blob/master/doc/epics/epic-high-frequency-storage.md).
+Status: **approved direction / design in progress / not implemented**. Consolidated 2026-12-31.
+This document replaces the earlier mutable-file, mandatory journal and central-coordinator proposals in this epic. Git history retains them.
+Companions: [FUSE synchronous replication](https://github.com/SmartStandards/FUSE-fx.RepositoryContract/blob/master/doc/epics/epic-repository-replication.md), [AFS storage fast paths](https://github.com/KornSW/AbstractFileSystem/blob/master/doc/epics/epic-high-frequency-storage.md).
 
-## Motivation and scope
-Build a first-class standalone primary database, not merely a backup adapter. Human-readable granular JSON files enable incremental NAS backups and portable recovery; indexes and memory acceleration should avoid naive filesystem scanning. SmartBroker.G2 is an initial consumer: EF/SQL Server primary, JSONfs secondary on NAS via AFS, synchronous repository decorator outside this package. The database engine owns all performance-related queues and caching. Keep the existing separate repository and NuGet package.
+## 1. Motivation and scope
 
-## Existing baseline
-JsonFileEngine contains FilesystemRepository<TEntity,TKey>, FilesystemAccessContext, FilesystemRepositoryOptions, FilesystemIndexOptions, CsvIndexManager, FileChangeTracker, EntityAccessor, L1Cache and SimpleCache. Inspected repository constructor and query path still use System.IO directly and scan JSON files; existing options cover retries, cache TTL and capacity. One file per entity, CSV index concepts, Newtonsoft.Json, external keys. Legacy net48 project references older FUSE and AFS packages. Audit existing source and tests, retain sound concepts, consolidate competing implementations and provide migration for existing data. Modernize dependencies and targets consistently with the ecosystem.
+A first-class JSON database usable as primary storage or as a secondary repository for SmartBroker.G2 (EF/SQL Server primary, AFS/NAS secondary). Many independent processes can write the same logical database. OneDrive is the high-latency, quota-limited worst case. Optimize for minimal remote calls, not minimal CPU. No mandatory central coordinator, lock files, per-mutation audit files, heartbeat writes, global index updates or separate remote journal. Preserve every accepted concurrent intent until resolved; never silently lose fields.
 
-## Binding design
-- Original synchronous IRepository<TEntity,TKey> contract; existing FUSE query/filter, key and schema semantics; integrate IDataStore and universal adapters as appropriate.
-- All persistent operations through AFS, including journal, indexes, metadata and recovery. No direct filesystem bypass or provider-specific paths. Do not extend IAfsRepository.
-- JSON data and committed journal are authoritative; indexes and read models rebuildable.
-- All buffering, retries, scheduling, cache and flush policy live here, never in the replication wrapper.
-- No async/await; controlled worker thread and synchronous public methods. No Windows-only interop without approval.
-- Newtonsoft.Json, safe canonical key encoding, explicit format versions, no unsafe type deserialization.
-- Existing AFS contract supports OTP create/push/pull, exact key existence, attribute searches and value ranges. Use existing operations; cross-reference AFS epic for efficient provider implementations, not new interface methods.
+Retain Git repository, NuGet package FUSE-fx.DynDB-JSONfs, namespace System.Data.Fuse.JsonFileEngine, shared-project structure and useful FilesystemAccessContext / FilesystemRepository<TEntity,TKey> entry points. Remove experimental CSV WAL/index, duplicate caches, local-only file watcher and direct System.IO persistence. No backward compatibility or legacy data migration. Modernize all NuGet references, packaging and tests consistently for existing targets net48/net8/net10, subject to verified upstream compatibility. No changes to FUSE or AFS from this implementation. Original synchronous IRepository<TEntity,TKey>; Newtonsoft.Json; no async/await; controlled worker threads if needed; follow SmartStandards skills.
 
-## Top-down usage
-A consumer configures an AFS provider and a JSONfs store with read cache and write policy, then obtains the standard typed repository. Standalone local primary and NAS secondary use exactly the same engine. SmartBroker passes the resulting repository alongside EF to the FUSE decorator; no application queue. API names are not yet fixed.
+## 2. Why immutable versions
 
-## Requirements
-| ID | Requirement |
+Current AFS has no portable compare-and-swap or atomic read-modify-write. Local overwrite truncates on begin; OneDrive spools then uploads with conflictBehavior=replace and no conditional revision in inspected path; remote base spools before commit. OTP alone does not provide distributed locking. A mutable document plus timestamp, read-back or retry cannot prevent lost updates. Instead publish a new, uniquely named immutable file for every changed logical record. Multiple versions can temporarily exist; one surviving full checkpoint per entity is the steady-state goal, not a hard invariant. No global mutable head pointer. All authoritative state resides in valid immutable versions; cache/index/manifest hints are derived. Optional stronger consistency may later use genuinely coordinated or provider-conditional mechanisms, never required for basic decentralized operation.
+
+## 3. Physical layout and identity
+
+Example (illustrative, layout versioned):
+    /db/schema/<schema-id>.json
+    /db/records/<type-id>/<shard>/<canonical-key>/<utc-sort-hint>-<version-id>.json
+
+Stable schema type identifiers, canonical FUSE key representation (including composite keys), safe bounded lowercase encoding/hash, verify actual canonical key in envelope to detect collisions. No path traversal, case-folding collision, locale-specific encoding or unbounded filename length. Per-record area enables one exact Directory listing; benchmark flat sharded areas vs per-record areas for table scans. Sharding algorithm immutable for a layout version; no folder per version. File names include UTC timestamp for ordering only and full random UUID or equally collision-resistant identifier. Clock skew, duplicate timestamps, offline writers and late upload visibility are normal; timestamps never determine causal order, winner or cleanup safety. Use exact Directory filters and keys; do not assume arbitrary DMS keys are paths. Initially support path-key providers with verified behavior; reject incompatible providers explicitly.
+
+Version envelope (illustrative):
+    {
+      "_meta": {
+        "formatVersion": 1,
+        "typeId": "Trade",
+        "key": [4711],
+        "versionId": "full-uuid",
+        "parents": ["full-parent-uuid"],
+        "schemaId": "schema-content-hash",
+        "mutationIds": ["stable-operation-uuid"],
+        "createdUtc": "2026-12-31T16:51:02Z",
+        "kind": "snapshot",
+        "coverage": {},
+        "integrity": "sha256-of-canonical-payload"
+      },
+      "data": {"Id":4711,"Balance":1500,"Rating":4},
+      "intent": [
+        {"path":"/Balance","before":{"present":true,"value":1000},
+         "after":{"present":true,"value":1500}}
+      ]
+    }
+
+Metadata separate from user fields. Full lossless JObject per live version; intent stores original and proposed values only for changed paths, with explicit missing/null distinction. Parents identify causal predecessors; merges can reference multiple parents. A delete is a tombstone version, never a direct physical delete. Version identity separate from stable logical operation identity. Integrity covers all semantic content including identity, parents, data and intent (exclude checksum itself); deterministic canonical encoding and strict parse/size limits. Integrity detects torn/corrupt content, not malicious tampering. Reject malformed, mismatched key/path, cyclic or inconsistent versions. No arbitrary type activation. Keep complete content in memory before publishing, one OTP push when possible.
+
+## 4. Publication protocol and acknowledgements
+
+1. Capture immutable base snapshot or explicit patch and stable operation ID. Validate against active schema and key.
+2. Compute actual intent, preserving inactive fields. Skip unchanged mutation, including identical replays already proven applied.
+3. Build complete envelope and checksum. Allocate fresh version filename. Never overwrite an existing version. Use TryBeginCreateNewFile and a single final TryPushFileContent for small documents. Verify returned intended key; only consider publication successful after provider acknowledgement. Cleanup OTP according to provider semantics; ContentOperationComplete may commit partial push, not abort, so invalid content must remain invalid.
+4. On uncertain outcome, targeted read of attempted version; if valid and identical, acknowledge; if absent/incomplete and retry is permitted, publish fresh filename with same operation ID. Do not truncate or overwrite uncertain attempt. Deduplicate logical mutation across attempts, including numeric deltas. If no proof, surface unknown outcome, not definite failure.
+5. Update local immutable cache/read-your-writes overlay. Optionally discover competing versions immediately, on next read, or during bounded background reconciliation. No mandatory second write for conflict-free publication.
+
+AFS create can expose an empty file before final content, and remote create behavior may not guarantee exclusive creation; collision-resistant unique filenames and validation are essential. Readers ignore incomplete candidates for resolved view but track/retry them; never declare conflict-free completeness if listing/read failed. A corrupt or incomplete sole version is not a nonexistent entity. Never clean a candidate solely because it is old by client clock. Provider acknowledgement is not proof of fsync, independent NAS survival or atomic visibility. Validate provider-specific durability; no universal zero-RPO guarantee.
+
+Acknowledgement modes:
+- Published (proposed default): valid version accepted by provider; not a promise of resolved global state or immediate visibility to other instances.
+- PublishAndReconcile: publish and attempt fresh discovery/merge; still no linearizability because concurrent or delayed versions may arrive later. Report unresolved conflict explicitly including accepted mutation ID.
+- VolatileWriteBehind: explicitly opt-in; pending changes visible locally, may be lost on process/VM failure.
+- DurableWriteBehind: optional later, replayable spool with explicit durability domain; immutable versions already act as remote history, do not add mandatory remote WAL. Local spool is not NAS backup.
+
+Original IRepository cannot carry rich publication status on all methods; success in default mode means published intent, not globally unique/serializable success. Explicit JSONfs status/patch API, diagnostics and exceptions distinguish pending, published, conflicted, unknown and rejected. Do not silently downgrade existing FUSE guarantees or advertise unsupported capabilities.
+
+## 5. Discovery and version graph
+
+List exact record area, compare names with cached version catalog, fetch only new/unknown or invalidated candidates. No repeated root traversal or per-file stat calls. Listing must be complete for the scope (all pages); partial/stale listings are not evidence of absence. Read cache may retain a locally published valid version even if listing is delayed. Never infer heads solely from newest filename. Resolve valid DAG by parent/coverage references, retaining all maximal incomparable heads. Missing parent may be delayed, compacted or genuinely lost; distinguish via proven checkpoint coverage, not age. Missing evidence yields pending/unresolved, never destructive guess. Cache validated graph and immutable base snapshots; incremental resolution avoids rereading known versions. On reads return resolved state or explicit conflict, not arbitrarily latest timestamp. Optional stale-resolved read must expose freshness and conflict status outside ordinary IRepository; default unresolved read fails explicitly. Do not persist a merge simply because a read happened unless configured reconciliation policy requires it.
+
+For multiple concurrent merges: each may publish a distinct valid merge with overlapping ancestry. Collapse identical semantic results in memory; deduplicate by causal operation IDs, not file count. A subsequent consolidator may publish a common descendant; deterministic merge of identical inputs and rules must produce the same semantic state independent of listing order. Never double-apply deltas or treat two equivalent merges as independent user edits. No endless merge of identical heads: suppress duplicate publication within process, debounce/recheck before publishing, permit competing equivalent checkpoints until safe consolidation.
+
+## 6. Merge model and caller intent
+
+Three-way merge uses original base, current valid branch(es), and proposed intent. Disjoint fields merge, identical replacements coalesce, incompatible concurrent same-field replacements default to explicit unresolved conflict. Sequential changes causally following earlier changes are not conflicts. Use actual common ancestry and per-operation provenance; not a naive merge of full snapshots or arbitrary pairwise fold. Support N heads, shared ancestors, criss-cross merges and duplicate retry. Deterministic path ordering and stable policy version; do not resolve based on local clock. Preserve unknown fields and nested JSON, explicit null versus absent/removal; arrays atomic by default. Optional policies: explicit last-writer-wins with deterministic logical tie-break, numeric delta, set union, custom deterministic resolver. Numeric delta/set operations require explicit intent and deduplication; never infer increments from replacement. For initial slice support disjoint/equal replacements and reject overlapping/ancestor-path conflicts; defer sophisticated policies until causal coverage is proven.
+
+Typed reads associate a detached object with immutable original snapshot (e.g. weak identity map); full updates on tracked objects compute only changed active fields. Detached/transported DTOs cannot reveal original intent. Proposed default: reject ambiguous blind full update or explicitly define it as replacing all active fields against a fresh observed base, never claim stale conflict detection. Offer JSONfs-specific explicit base revision/patch API, without modifying IRepository. Fieldbag is a patch; unversioned fieldbag has no original caller base, so semantics are patch against latest observed state, not protection against stale user decisions. Do not mutate caller-owned references. Patch paths validated against active schema, protected identity and writable fields.
+
+Concurrent delete/edit, delete/recreate and key change require explicit conflict handling; no stale resurrection. Tombstones retain causal identity even after live versions cleaned. Concurrent inserts on same key produce an explicit duplicate-create conflict, not a silent upsert. Strict global TryAdd/unique constraints cannot be guaranteed with independent eventually visible writers: expose limitations and use explicitly supported mode or refuse strict operation. TryUpdateKey is cross-key and not atomic; initially capability false, later explicit migration protocol with recoverable intent. Massupdate applies independently per affected key, with partial success reporting; no cross-entity transaction claim.
+
+## 7. Retention: correctness before storage economy
+
+A timeout of seconds is a cleanup scheduling hint only. With arbitrarily delayed writers and eventual listings, age alone cannot prove a version is safe to remove. A new snapshot referencing deleted parent IDs is insufficient if later branches need common ancestry or operation deduplication. Never use timestamp ordering to discard a branch.
+
+Phase 1: retention OFF by default; immutable publication and reconciliation without destructive cleanup. This gives rapid usable and testable core with no irreversible GC race.
+
+Phase 2: checkpoint/compaction protocol, explicitly designed and tested. A checkpoint includes resolved full JObject, causal coverage of absorbed versions/operations (including tombstones and unresolved conflicts if applicable), retained provenance or self-contained intents sufficient for later merge. Coverage must prove exact membership; approximate Bloom filters may accelerate negative lookup but cannot authorize deletion. A version can be a cleanup candidate only if a validated surviving checkpoint causally covers it, the data and relevant intents are represented, the checkpoint itself is protected, and it is not an unresolved head, incomplete/uncertain publication, or required merge base. Concurrent checkpoints/cleanup must not delete each other's only surviving coverage; do not implement independent destructive GC without a proven invariant. Conservative first GC: explicitly coordinated maintenance window, all writers quiesced, complete fresh inventory, durable verified checkpoint and backup/restore test; retain tombstones and enough ancestry. No per-write coordinator required.
+
+Phase 3: evaluate autonomous GC with monotonic checkpoint coverage, explicit bounded stale-writer/epoch policy, and a durable protection mechanism for active checkpoints; never promise bounded history plus arbitrary offline edits plus exact dedup without retained causal information. If old base is outside retained coverage, reject/rebase with explicit conflict, or retain history. Original before-values in new intent help a late merge but alone do not prove all ancestors/operations or delete history; require sufficient provenance. Tombstone purge only after explicit safe epoch/administrative policy; otherwise keep it. No client clock-based lease expiry or deletion of unknown incomplete files. Budget cleanup by max operations/bytes, time window, jitter and rate limit; prefer batch native operations only through existing contract if available. Current IAfsRepository delete is per file, so estimate one logical delete per obsolete version. Do not claim batch API exists. Default proposed scheduling after proof: sweep on configurable interval/threshold, e.g. 10–30 min, minimum age 24h as an operational floor, not correctness proof. Do not activate automatic cleanup until accepted.
+
+## 8. Schema evolution and indexes
+
+Persist immutable versioned FUSE SchemaRoot documents; explicit schema registration and active-schema selection. Schema IDs content-derived and stable; concurrent incompatible schema activation is administrative/explicit conflict, not timestamp winner. Schema publication is rare, not per entity write. Version includes schema ID; support older readers/writers only within explicitly compatible schema evolution. Full JObject remains authority, typed TEntity is projection. Removed fields remain physically stored and hidden, including through merge, rewrite, restart and replication of active fields. Re-add compatible field reveals original value. Added optional fields may remain absent; default is projection only. Rename, incompatible type, required fields and key changes require explicit migration preserving original value or reject. No automatic mass rewrite. Index definitions from FUSE schema; indexes rebuildable, initially in-memory primary key/version catalog, then secondary and query planning. Strict uniqueness across records requires stronger coordination or explicit eventual conflict semantics; don't claim it in v1. Avoid global index write per entity. Query completeness with stale cache must be explicit; cold table scan may require enumeration across record areas, warm indexed queries should not. Use shared FUSE filtering/sorting/paging functions where public and suitable, avoid competing semantics. Existing InMemoryRepository is List-backed and returns mutable references; evaluate helpers, not blindly reuse as storage. Effort and alternatives optional benchmark candidates.
+
+## 9. Performance and capacity calculation
+
+Logical operations count, not actual HTTP: OTP begin/push may cause multiple backend calls; OneDrive create currently reserves empty file then uploads content, plus folder resolution. Pull obtains download info then content. Listing may page. Delete may do lookup then request. Benchmark actual request counts with instrumented provider, no assumed provider batching.
+
+| Workload | Logical hot path (ideal, excluding cold catalog/schema) |
 |---|---|
-| J01 | Full typed repository semantics, including fieldbag differences, returned keys, missing keyed slots, mass updates, key changes, sorting before paging, counts and capability reporting. |
-| J02 | Configurable no-cache, bounded L1 entity cache, or indexed in-memory working set. Read-your-writes even before flush. |
-| J03 | Evaluate Effort, existing FUSE in-memory repositories, simple dictionary/index implementations and other embedded read models. Benchmark query semantics, EF6 vs modern .NET compatibility, memory, startup, licensing and maintenance; no unapproved dependency. |
-| J04 | Configurable write-through, durable write-behind and explicitly opt-in volatile write-behind. |
-| J05 | Bounded ordered immutable work queue; backpressure or explicit failure, never silent dropping. Batch/coalesce only if semantics preserved. |
-| J06 | Controlled retries, degraded health, pending bytes/count, oldest pending age, durable checkpoint, explicit flush and shutdown drain deadline. |
-| J07 | Crash-safe journal replay, idempotency, torn-tail detection, delete tombstones and key-change ordering. |
-| J08 | Rebuildable indexes, schema-derived key/secondary indexes; warm indexed queries must avoid directory scans. |
-| J09 | AFS-only file operations; provider-specific guarantees must be validated, not inferred. |
-| J10 | Initial single coordinated writer per logical database; external modifications unsupported unless an explicit safe refresh policy is selected. |
-| J11 | One JSON record per entity/key preferred, optional directory partitioning; safe reversible composite keys and collision/path traversal prevention. |
-| J12 | Explicit initial load, validation, backup-source recovery and migration; NAS owns snapshots. |
+| Warm cache read | 0 |
+| Cold point read, one known valid version | 1 exact listing + 1 version read |
+| Publish from known base | 1 version create/push; optional listing deferred |
+| Cold patch | 1 listing + reads of relevant versions + 1 publication |
+| Two concurrent disjoint changes | 2 publications + discovery, unknown version reads + 1 merge publication (possibly redundant merges under races) |
+| Unchanged update | 0 writes |
+| Retention | 1 delete per obsolete file; no hot-path delete |
 
-## Read model
-Evaluate existing L1Cache and SimpleCache first. A full memory read model can make filtering and projection independent of network latency, while bounded caches suit large databases. Use detached copies or immutable snapshots, index updates and logical deletes immediately on accepted writes. Never evict dirty data. Preserve FUSE custom field semantics, stable sorting and paging, missing keys and projections. Measure indexed warm reads, cold startup, memory pressure and rebuild. Effort is an investigation candidate, not an approved dependency or second authority.
+Model: U changed logical mutations/day, c merge publications per mutation on average, r extra retry publications per mutation, d obsolete versions deleted/day, L listings/day, R version reads/day. Logical creates = U(1+c+r); remote cost approximately creates*C + d*D + L*P + R*G, where C,D,P,G are measured native request counts per operation. In steady state after retention, d approximately creates minus growth in surviving record count; deferring deletion changes timing, not total work. No journal/lock writes. Example 10,000 mutations/day, 2% merge publications, no retries, 4 KiB/version: 10,200 creates, ~40 MiB/day payload before retention, ~1.2 GiB over 30 days, and approximately 10,200 eventual deletes/day at steady record count. Excludes existing live data, directory metadata, JSON envelope overhead if 4 KiB is payload only, retries, listings and provider versions. Illustrative C=2,D=1,P=1,G=2 gives 30,600 native requests/day just for creates/deletes; 5,000 listings and 3,000 reads add 11,000 -> 41,600/day. These are hypothetical cost coefficients, not measured OneDrive quotas. OneDrive may be unsuitable at this write rate without coalescing or a different provider. 100k records × 4 KiB = ~391 MiB live payload, before history/index overhead. Retention off grows linearly; budget bytes/files and expose health. Coalesce only causally compatible unpublished intents in optional write-behind; do not erase acknowledged operations or conflict information. Apply backpressure, bounded concurrency, jitter, provider throttling/retry-after, no retry storm. No polling every key on timer; use targeted refresh and bounded partition scans.
 
-## Durability and configuration
-| Mode | Acknowledgement | Risk |
-|---|---|---|
-| WriteThrough (proposed default) | Durable provider-confirmed record or journal commit | Limited by actual provider guarantee |
-| DurableWriteBehind | Replayable journal committed to configured durable storage before success; materialization later | Journal survival determines RPO |
-| VolatileWriteBehind | Logical change accepted in memory | Acknowledged unflushed data may be lost |
+## 10. Internal ownership and first vertical slices
 
-For VM loss a local spool is not independent protection. A NAS journal incurs remote latency but can reduce per-entity materialization roundtrips. Do not claim zero loss for buffered mode or unsupported provider durability. Configurable queue byte/count limits, max flush delay, batch size, retry/backoff, cache TTL/bytes/count, index selection and shutdown deadline. Reject unsupported durable mode instead of silently downgrading. Keep a single ordered logical writer and synchronize readers with accepted changes; retry idempotently; checkpoint only verified durable data. Never replay older writes over newer state or resurrect deleted rows. Multi-entity atomic transactions are future scope unless proven.
+| Component | Responsibility |
+|---|---|
+| FilesystemAccessContext | Explicit FUSE schema, shared database lifecycle, repository factory |
+| FilesystemRepository<TEntity,TKey> | Original contract, capability honesty, detached projections |
+| AfsVersionStorage | Existing IAfsRepository only, exact areas, unique publication, validation, OTP |
+| VersionCodec / VersionGraphResolver | Canonical envelope, DAG, heads, provenance, read resolution |
+| EntityMergeEngine | Intent, lossless field merge, deterministic conflict reporting |
+| SchemaRegistry | Immutable schema and compatibility / active projection |
+| EntityQueryEngine / IndexManager | FUSE queries and rebuildable catalogs/indexes |
+| EntityCache / WriteCoordinator | Local cache and optional bounded write-behind; no mandatory shared server |
+| VersionRetentionManager | Initially disabled; later proven checkpoint/GC |
+| Diagnostics | Publication/conflict/unknown state, cache freshness, provider budgets |
 
-## AFS storage and fast access
-Use exact file keys when descriptor semantics permit; exact Directory filter for direct files; GetValueRange for subareas; narrow prefix/partition searches and batch LoadFileAttributes only when needed. Do not conflate Directory with FileFullName glob semantics. Avoid repeated capabilities/descriptor discovery, existence preflights and unnecessary metadata; preserve authorization and OTP completion. The AFS performance epic owns internal query planning, provider fast paths, session/listing optimizations and contract parity. No JSONfs-specific logic in AFS; only documentation cross-links.
-The current IAfsRepository overwrite operation explicitly truncates on begin; it does not promise atomic replacement or fsync. Use a recoverable versioned-file/journal protocol with validated commits, preserving old valid data, or reject a mode the provider cannot guarantee. Never assume UpdateKey is atomic replacement. Audit local/SMB, FTP/SFTP and other provider semantics; preserve locks and cleanup OTPs. External NAS snapshots may catch an in-flight batch: recover to a verified checkpoint and report any inconsistency. No native snapshot scheduler.
+Fast-forward increments; each commits a usable tested slice, no dummy success or multiple legacy paths:
+1. Entkernung, modern dependencies, AFS adapter, codec, schema registration, basic create/read, unique files, integrity, two-client publication test.
+2. Update/field patches, graph resolution, disjoint merge, overlapping conflict, tombstones, typed repository CRUD and query baseline. No destructive GC; unsupported strict capabilities false.
+3. Full repository conformance as feasible, schema projection/evolution, cache/index baseline, query freshness, conflict inspection/explicit resolution, partial outcomes. Packaging and demo.
+4. Provider failure/uncertain commit, retry dedup and benchmarks local/SMB and OneDrive; refine listing layout, cost and quotas.
+5. Safe checkpoint/retention proof and maintenance GC, then autonomous GC only if proven; optional write-behind, stronger consistency and enterprise features after initial usable core.
 
-## Development plan
-1. Audit repository, AFS contracts/providers, existing tests and old format; baseline local and SMB performance.
-2. Consolidate AFS storage and canonical keys, schema/manifest, safe write-through and crash recovery.
-3. Complete contract semantics and shared conformance tests.
-4. Benchmark read model alternatives; implement selected bounded/indexed strategies with correct invalidation.
-5. Implement configurable ordered write-behind, durable journal, replay, flush and backpressure; fault injection.
-6. Benchmark local/SMB and remote providers, coordinate generic AFS improvements; package independently.
-7. Document configuration, limits, recovery and examples. SmartBroker integration is separate later work.
+## 11. Acceptance matrix
 
-## Acceptance criteria
-Contract conformance for every method, generated/external and composite keys, projection/filter/paging parity, concurrent read/write, mutation isolation, bounded memory, no direct filesystem access, no dirty eviction, restart during every commit phase, network outage and uncertain acknowledgement, retry/replay/delete/key-change, queue saturation, shutdown, full recovery from durable JSON/journal and externally captured NAS state. Benchmark p50/p95/p99 latency, throughput, memory, startup and recovery on 1k/10k/100k entities with local and SMB storage, cold/warm caches and mixed workloads. No arbitrary performance promises before baseline. Include tests proving unrelated directories are not scanned for keyed access and warm indexed queries do not require file enumeration.
+- Two independently instantiated clients/processes publish same base concurrently; no overwrite; both disjoint changes recover even when listing order reverses or timestamps skew.
+- Same-field conflict, identical update, nested paths, arrays, absent/null, three or more heads, overlapping merges and criss-cross ancestry; deterministic result or explicit conflict.
+- Late writer after checkpoint, duplicate operation with fresh filename, delayed listing, incomplete/corrupt file, uncertain upload, retry, crash at each OTP step; no lost accepted intent or double delta.
+- Concurrent create, delete/edit, stale resurrection, key change, strict uniqueness limitations, partial mass update; honest FUSE results/capabilities.
+- Schema remove/re-add, hidden fields on full/partial merge, incompatible types and simultaneous schema changes.
+- Retention disabled initially; later tests prove surviving coverage, concurrent GC/checkpoint races, missing ancestors, tombstone protection, offline writer cutoff and crash mid-cleanup. No destructive cleanup on partial inventory.
+- Conformance against current original FUSE contract; missing keyed slots, sorting before paging, fieldbag differences, no direct filesystem access.
+- Instrumented calls for warm reads, publish, no-op, cold point read, two-way merge, table scan and cleanup. Real provider tests when infrastructure available; p50/p95/p99, throughput, calls/bytes, throttling, file count, memory and recovery at 1k/10k/100k entities. Do not claim unrun tests or performance.
 
-## Open decisions
-Exact API and configuration names, format migration, selected memory engine, AFS durable commit protocol, default bounds, supported provider matrix and measured performance targets. No implementation authorized by this epic alone.
+## 12. Owner decisions pending (proposed defaults)
 
+Q1: Publication success vs immediate best-effort reconciliation? Proposed Published default, optional PublishAndReconcile; no global linearizability.
+Q2: Same-field incompatible changes? Proposed explicit conflict, no automatic last-writer-wins.
+Q3: Maximum stale/offline write horizon and retention? Proposed no destructive automatic GC until proven; later configurable bounded horizon (e.g. 7 days) with explicit rebase/rejection, or unlimited history/provenance if indefinite offline editing required.
+Q4: Detached full entity update with no original revision? Proposed explicit blind-replace opt-in or reject; fieldbags patch latest observed state. Need decide usability vs stale protection for ordinary FUSE clients.
+Q5: Strict unique constraints, TryAdd and cross-key transactions? Proposed no strict global guarantee in decentralized mode; explicit conflict or unsupported capability, optional coordinated mode later.
+Q6: Storage layout per-record areas vs flat sharded filenames? Prototype and benchmark both; proposed per-record exact area for initial slice; no user decision needed before measurement.
+Q7: Target workload/quotas for OneDrive? Gather expected records, writes/day and acceptable freshness; no invented SLA.
 
-## Owner clarification: incremental delivery and lossless schema evolution (2026-12-31)
-
-Deliver usable vertical slices rapidly; do not defer basic CRUD until enterprise caching, indexing and journal features are complete. Preserve package and useful entry point identities, but remove experimental implementations and allow breaking changes. One JSON file per logical entity record is the mandatory initial layout. Keep storage, schema, query execution, indexing, caching and persistence coordination separate; initial implementations may be simple but must not falsely advertise unsupported capabilities.
-
-The persisted full JObject is authoritative, not the current typed CLR projection. Store and expose the active FUSE SchemaRoot, support explicit schema registration and compare schema versions. Unknown/retired fields survive reads, full entity updates, partial field updates, cache eviction, restart and replication of the active projection. Merge only active writable fields into the original document; never silently replace the entire document with a typed projection. New optional fields may remain absent until written; defaults are a projection policy and must not silently overwrite old data. Reintroducing a compatible field exposes its retained value. Renames, incompatible type changes, key/index changes and new required fields need explicit migration rules; preserve original values or reject incompatible migration rather than coercing or discarding data. Explicit destructive purge is outside default behavior. Schema changes must not automatically rewrite all files. Validate unique indexes and schema compatibility before activation; rebuild derived indexes as needed. Test remove/re-add, update while hidden, nested JSON preservation, incompatible conversion, restart and failed migration. No automatic migration of the old experimental on-disk format is required.
-
-
-## Owner clarification: multi-instance concurrency and high-latency storage (2026-12-31)
-
-This section supersedes J10 and any earlier single-writer deployment assumption. Many independent engine instances may access the same physical database concurrently; collisions are normal. OneDrive is the worst-case performance workload. Keep one canonical JSON file per logical record in steady state; no per-operation remote lock files, conflict files, audit logs, journal files, global index updates or heartbeat writes as a mandatory hot path.
-
-### Correctness boundary and source findings
-AFS contract has no conditional compare-and-swap write or atomic read-modify-write operation. Local provider opens exclusive overwrite stream but truncates on begin; it does not lock the entire preceding read/merge interval. OneDrive connector spools and uploads with conflictBehavior=replace, without a revision precondition in the inspected upload path. Remote base registers/spools then commits; OTP registration alone does not establish cross-instance exclusion. Revision metadata and read-back cannot close this race. Do not claim universal safe multi-writer writes based on retries, timestamps, ETags not exposed by the contract, or process-local locks.
-
-### Coordination architecture
-Separate engine-owned concurrency coordinator from AFS storage adapter. Preferred portable strong mode: a shared authoritative execution/coordination service for all writers to a logical database, independently keyed by database identity, entity type and canonical key, with per-key serialization and bounded concurrency across unrelated keys. All participating instances must route their mutation through the owner; avoid per-write remote lock files. A process-local coordinator is only valid for a single writer process, not multiple processes. A single authoritative writer service can serve many independent application/engine clients. Do not automatically transfer ownership after timeout without proving the old writer cannot still commit; leases without storage fencing are insufficient. If deployment requires independent direct writers with no shared coordinator, strong mode must refuse unsupported provider/configuration; evaluate genuine backend atomic conditional commit separately with AFS owners without extending IAfsRepository. Do not implement silent best-effort last-writer-wins as safe mode. No new FUSE/AFS dependencies or changes in this implementation scope.
-
-### Merge semantics
-Authoritative persisted JObject envelope holds full data, format/schema identifier, revision token and last mutation identity (bounded, not a growing log). Store metadata in a reserved envelope separate from user fields. Use immutable base snapshots and intent patches. Under coordination, obtain current canonical document, compute three-way merge (base/current/proposed), preserve unknown fields, apply disjoint changes automatically, treat identical changes as idempotent, reject overlapping incompatible changes by default. Per-field explicit policies may opt in to last-writer-wins, numeric delta, set union or custom deterministic resolver; never infer increments or array merge from replacement values. Distinguish absent, explicit null, removal and unchanged; define nested object paths and treat arrays as atomic by default. Delete versus edit and key change are explicit conflicts; do not resurrect deleted records from stale edits. Key change and unique index updates require ordered multi-key coordination and validation, with no unproven cross-record atomicity claims. A typed IRepository update without original snapshot cannot infer caller intent from stale values: maintain read snapshot association for tracked instances, offer JSONfs-specific explicit revision/patch API outside the original contract, and define blind full replacement or reject behavior explicitly. Fieldbag updates are explicit patches but same-field stale conflicts require base/revision to detect. Never change IRepository.
-
-### Hot path and caching
-Aim for one authoritative document read plus one content write for an uncached mutation; no extra per-record bookkeeping writes in ordinary cloud mode. This is a logical-operation budget, not a promise of HTTP call counts: AFS OTP begin/push/pull may require multiple native requests. Reuse trusted fresh document state only inside the authoritative coordinator with explicit exclusive writer ownership; skip no-op writes, coalesce compatible pending changes for one key in opt-in write-behind mode, batch metadata discovery, cache schema and immutable snapshots, use bounded cache validation and no remote polling per entity. Other instances' caches must have explicit freshness semantics; never use stale cache as authoritative mutation input. Query/index snapshots are derived, maintain in memory or checkpoint in batches, never rewrite a global index on every record update. Global uniqueness requires coordinated validation; unsupported constraints must not be advertised. Measure real provider request counts, throttling, retry-after, p95/p99 and quota consumption; backoff with jitter and bounded retry for transient failures only.
-
-### Crash and durability boundary
-Avoid mandatory remote journal traffic. A provider with proven atomic full replacement and adequate durability can use one canonical write in normal path. Current local AFS truncate semantics do not provide this guarantee; safe mode needs a recoverable staged/backup protocol with extra I/O, or rejects unsupported durability. OneDrive upload replacement must be verified for atomic visibility and failure semantics, not assumed. Journal/write-behind is an optional configuration and must state its acknowledgement/durability boundary; local journal does not protect VM loss. On uncertain commit, re-read only when needed and reconcile using mutation identity/revision; no blind replay of non-idempotent operations. Acknowledge only according to actual guarantees; explicit degraded/unknown outcome. Crash recovery and stale coordination ownership require tests before claiming production-grade behavior.
-
-### Initial vertical slice and tests
-First implement canonical document/envelope, AFS storage, schema-aware patch/merge, revision/intent and keyed coordination boundaries; then basic synchronous CRUD with an explicitly supported coordination/durability configuration. Do not implement a fake successful multi-instance mode. Tests use two independently constructed clients, shared coordinator and instrumented AFS backend; verify disjoint merge, overlapping conflict, stale full update, hidden fields, delete/edit, retries/uncertain acknowledgements, independent key parallelism, cache freshness and request budgets. Add cross-process integration with local/SMB and OneDrive when infrastructure permits; test provider behavior rather than assume it. Full distributed ownership, fencing/conditional-provider strategies, durable queue and advanced indexes remain subsequent slices, not excuses to defer first usable CRUD.
+Proceed with non-destructive initial implementation using defaults that do not foreclose alternatives. Do not claim this design has been proven by implementation or benchmarks.
