@@ -39,7 +39,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     public RepositoryCapabilities GetCapabilities() {
       return new RepositoryCapabilities {
         CanReadContent = true, CanAddNewEntities = true, CanUpdateContent = true, CanDeleteEntities = true,
-        RequiresExternalKeys = true, SupportsMassupdate = false, SupportsKeyUpdate = false,
+        RequiresExternalKeys = true, SupportsMassupdate = true, SupportsKeyUpdate = false,
         SupportsStringBasedSearchExpressions = true
       };
     }
@@ -91,12 +91,12 @@ namespace System.Data.Fuse.JsonFileEngine {
     public Dictionary<string, object>[] GetEntityFieldsBySearchExpression(string entityName, string searchExpression, string[] includedFieldNames, string[] sortedBy, int limit = 500, int skip = 0) { return this.Entity(entityName).SearchFields(searchExpression, includedFieldNames, sortedBy, limit, skip); }
     /// <summary>Executes the shared FUSE text-search pipeline.</summary>
     public int CountBySearchExpression(string entityName, string searchExpression) { return this.Entity(entityName).Search(searchExpression, new string[0], 0, 0).Length; }
-    /// <summary>Bulk mutation support is pending.</summary>
-    public object[] MassupdateByKeys(string entityName, object[] keysToUpdate, Dictionary<string, object> fields) { throw new NotSupportedException(); }
-    /// <summary>Bulk mutation support is pending.</summary>
-    public object[] Massupdate(string entityName, ExpressionTree filter, Dictionary<string, object> fields) { throw new NotSupportedException(); }
-    /// <summary>Bulk mutation support is pending.</summary>
-    public object[] MassupdateBySearchExpression(string entityName, string searchExpression, Dictionary<string, object> fields) { throw new NotSupportedException(); }
+    /// <summary>Applies a native non-atomic bulk patch with explicit partial outcomes.</summary>
+    public object[] MassupdateByKeys(string entityName, object[] keysToUpdate, Dictionary<string, object> fields) { return this.Entity(entityName).MassupdateByKeys(keysToUpdate, fields); }
+    /// <summary>Applies a native non-atomic bulk patch with explicit partial outcomes.</summary>
+    public object[] Massupdate(string entityName, ExpressionTree filter, Dictionary<string, object> fields) { return this.Entity(entityName).Massupdate(filter, fields); }
+    /// <summary>Applies a native non-atomic bulk patch with explicit partial outcomes.</summary>
+    public object[] MassupdateBySearchExpression(string entityName, string searchExpression, Dictionary<string, object> fields) { return this.Entity(entityName).MassupdateBySearchExpression(searchExpression, fields); }
     /// <summary>Cross-record key changes require a recoverable protocol.</summary>
     public bool TryUpdateKey(string entityName, object currentKey, object newKey) { throw new NotSupportedException(); }
   }

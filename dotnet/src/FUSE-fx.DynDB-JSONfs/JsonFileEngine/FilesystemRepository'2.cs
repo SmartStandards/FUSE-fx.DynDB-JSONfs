@@ -55,7 +55,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       return new RepositoryCapabilities {
         CanReadContent = true, CanAddNewEntities = true, CanUpdateContent = true,
         CanDeleteEntities = true, RequiresExternalKeys = true,
-        SupportsMassupdate = false, SupportsKeyUpdate = false,
+        SupportsMassupdate = true, SupportsKeyUpdate = false,
         SupportsStringBasedSearchExpressions = true
       };
     }
@@ -332,12 +332,36 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Cross-key migration is deliberately unsupported.</summary>
     public bool TryUpdateKey(TKey currentKey, TKey newKey) { throw new NotSupportedException(); }
-    /// <summary>Bulk mutations require a later partial-outcome protocol.</summary>
-    public TKey[] Massupdate(ExpressionTree filter, Dictionary<string, object> fields) { throw new NotSupportedException(); }
-    /// <summary>Bulk mutations require a later partial-outcome protocol.</summary>
-    public TKey[] MassupdateByKeys(TKey[] keysToUpdate, Dictionary<string, object> fields) { throw new NotSupportedException(); }
-    /// <summary>Text search is not yet supported.</summary>
-    public TKey[] MassupdateBySearchExpression(string searchExpression, Dictionary<string, object> fields) { throw new NotSupportedException(); }
+    /// <summary>Updates the keys selected by the canonical FUSE filter at selection time.</summary>
+    public TKey[] Massupdate(ExpressionTree filter, Dictionary<string, object> fields) {
+      return this.MassupdateByKeys(this.GetEntities(filter, new string[0], 0, 0).Select(_KeySelector).ToArray(), fields);
+    }
+
+    /// <summary>Applies active non-key fields to existing records with explicit partial outcomes.</summary>
+    public TKey[] MassupdateByKeys(TKey[] keysToUpdate, Dictionary<string, object> fields) {
+      if (fields == null) { throw new ArgumentNullException(nameof(fields)); }
+      foreach (string name in fields.Keys) {
+        if (!_Fields.Contains(name) || _KeyFields.Contains(name)) {
+          throw new ArgumentException("Cannot massupdate inactive or key field: " + name, nameof(fields));
+        }
+      }
+      JObject patch = JObject.FromObject(fields, JsonSerializer.Create(new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None }));
+      // Validate and normalize all supplied values before any publication.
+      TEntity probe = patch.ToObject<TEntity>(JsonSerializer.Create(new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None }));
+      JObject normalized = this.Serialize(probe);
+      return _Store.ApplyBulk(keysToUpdate, this.Key, (record) => {
+        foreach (JProperty property in patch.Properties()) {
+          record[property.Name] = normalized[property.Name].DeepClone();
+        }
+        return record;
+      });
+    }
+
+    /// <summary>Updates the keys selected by the canonical FUSE text search at selection time.</summary>
+    public TKey[] MassupdateBySearchExpression(string searchExpression, Dictionary<string, object> fields) {
+      return this.MassupdateByKeys(this.GetEntitiesBySearchExpression(searchExpression, new string[0], 0, 0)
+        .Select(_KeySelector).ToArray(), fields);
+    }
     /// <summary>Executes the original FUSE text search.</summary>
     public TEntity[] GetEntitiesBySearchExpression(string searchExpression, string[] sortedBy, int limit = 500, int skip = 0) {
       return _QueryEngine.Search(this.LoadAll(), searchExpression, sortedBy, limit, skip);

@@ -146,6 +146,16 @@ namespace System.Data.Fuse.JsonFileEngine {
       return _Keys.All((name) => data[name] != null && data[name].Type != JTokenType.Null);
     }
 
+    /// <summary>Validates and normalizes a bulk patch without permitting identity changes.</summary>
+    internal JObject NormalizeBulkPatch(Dictionary<string, object> fields) {
+      if (fields == null) { throw new ArgumentNullException(nameof(fields)); }
+      foreach (string name in fields.Keys) {
+        this.Field(name);
+        if (_Keys.Contains(name)) { throw new ArgumentException("Cannot massupdate key field: " + name, nameof(fields)); }
+      }
+      return this.Normalize(JObject.FromObject(fields, JsonSerializer.Create(new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.None })));
+    }
+
     /// <summary>Normalizes explicit active field values and preserves absent fields.</summary>
     internal JObject Normalize(JObject data) {
       JObject result = new JObject();

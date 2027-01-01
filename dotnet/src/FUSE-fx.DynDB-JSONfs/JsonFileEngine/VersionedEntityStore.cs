@@ -123,6 +123,40 @@ namespace System.Data.Fuse.JsonFileEngine {
       return versions.ToArray();
     }
 
+    /// <summary>Applies a prepared patch to selected records in independent causal publications.
+    /// No distributed transaction or rollback is implied. Missing keys are skipped.
+    /// </summary>
+    internal TKey[] ApplyBulk<TKey>(TKey[] keys, Func<TKey, JToken> keySelector, Func<JObject, JObject> prepare) {
+      if (keys == null) { throw new ArgumentNullException(nameof(keys)); }
+      // Normalize all identities before the first write and deduplicate by canonical key.
+      HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+      List<KeyValuePair<TKey, JToken>> targets = new List<KeyValuePair<TKey, JToken>>();
+      foreach (TKey key in keys) {
+        JToken token = keySelector(key);
+        if (seen.Add(this.GetArea(token))) { targets.Add(new KeyValuePair<TKey, JToken>(key, token)); }
+      }
+      List<TKey> completed = new List<TKey>();
+      foreach (KeyValuePair<TKey, JToken> target in targets) {
+        try {
+          string[] heads;
+          JObject original = this.Read(target.Value, out heads);
+          if (original == null) { continue; }
+          JObject merged = prepare((JObject)original.DeepClone());
+          this.Publish(target.Value, original, merged, heads);
+          completed.Add(target.Key);
+        } catch (IOException ex) {
+          throw new BulkMutationException<TKey>(completed.ToArray(), target.Key, ex);
+        } catch (InvalidDataException ex) {
+          throw new BulkMutationException<TKey>(completed.ToArray(), target.Key, ex);
+        } catch (Newtonsoft.Json.JsonException ex) {
+          throw new BulkMutationException<TKey>(completed.ToArray(), target.Key, ex);
+        } catch (EntityConflictException ex) {
+          throw new BulkMutationException<TKey>(completed.ToArray(), target.Key, ex);
+        }
+      }
+      return completed.ToArray();
+    }
+
     /// <summary>Publishes a complete snapshot or tombstone with its causal parents.</summary>
     internal string[] Publish(JToken key, JObject previous, JObject data, string[] parents, bool force = false, string kind = "mutation") {
       if (!force && parents.Length > 0 && JToken.DeepEquals(previous, data)) {

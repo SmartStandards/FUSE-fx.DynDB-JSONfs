@@ -216,6 +216,25 @@ namespace System.Data.Fuse.JsonFileEngine {
         .ToDictionary((pair) => pair.Key, (pair) => pair.Value, StringComparer.Ordinal);
     }
 
+    /// <summary>Applies a schema-normalized patch to existing records without typed intermediates.</summary>
+    internal object[] MassupdateByKeys(object[] keys, Dictionary<string, object> fields) {
+      JObject patch = _Mapper.NormalizeBulkPatch(fields);
+      return _Store.ApplyBulk(keys, _Mapper.Key, (record) => {
+        foreach (JProperty property in patch.Properties()) { record[property.Name] = property.Value.DeepClone(); }
+        return record;
+      });
+    }
+
+    /// <summary>Updates the keys selected by the native canonical filter.</summary>
+    internal object[] Massupdate(ExpressionTree filter, Dictionary<string, object> fields) {
+      return this.MassupdateByKeys(this.Scan(filter, new string[0], 0, 0).Select((row) => _Mapper.GetKey(row.Key)).ToArray(), fields);
+    }
+
+    /// <summary>Updates the keys selected by the native canonical text search.</summary>
+    internal object[] MassupdateBySearchExpression(string search, Dictionary<string, object> fields) {
+      return this.MassupdateByKeys(this.Search(search, new string[0], 0, 0).Select((row) => _Mapper.GetKey(row.Key)).ToArray(), fields);
+    }
+
     /// <summary>Publishes tombstones for currently visible keys.</summary>
     internal object[] Delete(object[] keys) {
       List<object> deleted = new List<object>();

@@ -435,6 +435,35 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
         new PublicationReceipt("/other/database.json", digest, bytes.LongLength)));
     }
 
+    /// <summary>Exercises bulk mutation through both adapters with deduplication and fixed selection.</summary>
+    [TestMethod]
+    public void TypedAndNativeMassupdate() {
+      FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema());
+      FilesystemRepository<TestRecord, int> typed = context.Repo<TestRecord, int>();
+      IUniversalRepository native = context.UniversalRepo();
+      typed.TryAddEntity(new TestRecord { Id = 1, Left = "target", Right = "keep" });
+      typed.TryAddEntity(new TestRecord { Id = 2, Left = "target", Right = "keep" });
+      typed.TryAddEntity(new TestRecord { Id = 3, Left = "other", Right = "keep" });
+      Assert.IsTrue(typed.GetCapabilities().SupportsMassupdate);
+      Assert.IsTrue(native.GetCapabilities().SupportsMassupdate);
+      CollectionAssert.AreEquivalent(new int[] { 1, 2 }, typed.MassupdateBySearchExpression("target",
+        new Dictionary<string, object> { { "Left", "changed" } }));
+      CollectionAssert.AreEqual(new object[] { 1, 3 }, native.MassupdateByKeys(nameof(TestRecord),
+        new object[] { 1, 1, 99, 3 }, new Dictionary<string, object> { { "Right", "bulk" } }));
+      System.Linq.Expressions.Expression<Func<TestRecord, bool>> predicate = (record) => record.Left == "changed";
+      ExpressionTree filter = System.Data.Fuse.LinqSupport.ExpressionTreeMapper.BuildTreeFromLinqExpression(predicate);
+      CollectionAssert.AreEquivalent(new object[] { 1, 2 }, native.Massupdate(nameof(TestRecord), filter,
+        new Dictionary<string, object> { { "Left", "final" } }));
+      Assert.AreEqual("final", typed.GetEntitiesByKey(new int[] { 1 })[0].Left);
+      Assert.AreEqual("bulk", typed.GetEntitiesByKey(new int[] { 1 })[0].Right);
+      Assert.AreEqual("keep", typed.GetEntitiesByKey(new int[] { 2 })[0].Right);
+      long writes = context.GetDiagnostics().Publications;
+      Assert.ThrowsException<ArgumentException>(() => typed.MassupdateByKeys(new int[] { 1 }, new Dictionary<string, object> { { "Id", 9 } }));
+      Assert.ThrowsException<ArgumentException>(() => native.MassupdateByKeys(nameof(TestRecord), new object[] { 1 },
+        new Dictionary<string, object> { { "Id", 9 } }));
+      Assert.AreEqual(writes, context.GetDiagnostics().Publications);
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {
