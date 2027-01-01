@@ -23,7 +23,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     private FilesystemUniversalRepository _Universal;
 
     /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
-    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null) {
+    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000) {
       if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
       if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
       _Resolved = new ResolvedRecordCache(resolvedCacheEntries, resolvedCacheBytes);
@@ -33,11 +33,22 @@ namespace System.Data.Fuse.JsonFileEngine {
       JObject snapshot = JObject.FromObject(schema);
       _Schema = snapshot.ToObject<SchemaRoot>();
       _SchemaId = VersionCodec.Hash(VersionCodec.Canonical(snapshot).ToString(Formatting.None));
-      _Storage = new AfsVersionStorage(storage, maxVersionBytes, _Diagnostics, useBatchedInventory, maxPendingVisibilityBytes, writeMode, journalDirectory, _Root);
+      _Storage = new AfsVersionStorage(storage, maxVersionBytes, _Diagnostics, useBatchedInventory, maxPendingVisibilityBytes, writeMode, journalDirectory, _Root, flushBatchSize, flushRetryDelayMilliseconds);
+      _Storage.TryTriggerFlush();
     }
 
     /// <summary>Returns the number of deferred provider publications.</summary>
     public int PendingWrites { get { return _Storage.PendingWrites(); } }
+
+    /// <summary>Requests a finite deferred flush if the retry gate permits it.</summary>
+    public bool TryTriggerFlush() {
+      return _Storage.TryTriggerFlush();
+    }
+
+    /// <summary>Reports the last deferred flush error without silently discarding queued writes.</summary>
+    public Exception GetLastFlushError() {
+      return _Storage.GetLastFlushError();
+    }
 
     /// <summary>Synchronously drains up to the requested number of queued intents.</summary>
     public int FlushPendingWrites(int maximum = int.MaxValue) {

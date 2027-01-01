@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Abstraction;
 using System.Linq;
+using System.Threading.Tasks;
+using System.Diagnostics;
 
 namespace System.Data.Fuse.JsonFileEngine {
   /// <summary>Immutable document transport through the existing AFS contract.</summary>
@@ -20,9 +22,15 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly DatabaseWriteMode _WriteMode;
     private readonly WriteBehindJournal _Journal;
     private bool _Disposed;
+    private readonly int _FlushBatchSize;
+    private readonly long _RetryDelayTicks;
+    private Task _FlushTask;
+    private Exception _LastFlushError;
+    private long _NextAttempt;
+    private bool _Closing;
 
     /// <summary>Creates a path-key storage adapter.</summary>
-    internal AfsVersionStorage(IAfsRepository repository, int maxBytes, DiagnosticCounters diagnostics, bool useBatchedInventory = false, long maxPendingBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, string databaseRoot = null) {
+    internal AfsVersionStorage(IAfsRepository repository, int maxBytes, DiagnosticCounters diagnostics, bool useBatchedInventory = false, long maxPendingBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, string databaseRoot = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000) {
       if (repository == null) { throw new ArgumentNullException(nameof(repository)); }
       if (maxBytes <= 0) { throw new ArgumentOutOfRangeException(nameof(maxBytes)); }
       _Repository = repository;
@@ -37,6 +45,9 @@ namespace System.Data.Fuse.JsonFileEngine {
       }
       if (!Enum.IsDefined(typeof(DatabaseWriteMode), writeMode)) { throw new ArgumentOutOfRangeException(nameof(writeMode)); }
       _WriteMode = writeMode;
+      if (flushBatchSize < 0 || flushRetryDelayMilliseconds < 0) { throw new ArgumentOutOfRangeException(); }
+      _FlushBatchSize = flushBatchSize;
+      _RetryDelayTicks = (long)(flushRetryDelayMilliseconds * (Stopwatch.Frequency / 1000.0));
       if (writeMode == DatabaseWriteMode.DurableWriteBehind) {
         _Journal = new WriteBehindJournal(journalDirectory, VersionCodec.Hash(repository.GetOriginIdentity() + "\\n" + databaseRoot));
         try {
@@ -64,6 +75,7 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Lists direct version files in the exact area.</summary>
     internal string[] List(string area) {
+      this.TryTriggerFlush();
       Dictionary<string, string> filter = new Dictionary<string, string>();
       filter.Add(AfsWellknownAttributeNames.Directory, area);
       _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
@@ -104,6 +116,7 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Lists immediate record areas for table scans.</summary>
     internal string[] ListAreas(string area) {
+      this.TryTriggerFlush();
       bool readOnly;
       _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
       string[] areas = _Repository.GetValueRange(AfsWellknownAttributeNames.Directory, area + "/*", out readOnly);
@@ -125,6 +138,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// No public AFS contract extensions or provider-specific shortcuts are required.
     /// </summary>
     internal KeyValuePair<string, string[]>[] ListRecordInventories(string area) {
+      this.TryTriggerFlush();
       if (!_UseBatchedInventory) {
         return this.ListAreas(area).Select((recordArea) =>
           new KeyValuePair<string, string[]>(recordArea, this.List(recordArea))).ToArray();
@@ -218,10 +232,12 @@ namespace System.Data.Fuse.JsonFileEngine {
     internal void Publish(string key, byte[] bytes) {
       lock (_PublicationGate) {
         this.EnsureOpen();
+        if (_Closing) { throw new ObjectDisposedException(nameof(AfsVersionStorage)); }
         this.EnsureCapacity(bytes);
         if (_WriteMode != DatabaseWriteMode.WriteThrough) {
           if (_Journal != null) { _Journal.Append(key, bytes); }
           this.RememberQueued(key, bytes);
+          this.TryTriggerFlush();
           return;
         }
         this.PublishVerified(key, bytes);
@@ -263,6 +279,52 @@ namespace System.Data.Fuse.JsonFileEngine {
       }
     }
 
+    /// <summary>Starts at most one finite task per external trigger. No timer or retry loop is installed.</summary>
+    internal bool TryTriggerFlush() {
+      if (_FlushBatchSize == 0 || _WriteMode == DatabaseWriteMode.WriteThrough) { return false; }
+      // Never wait behind a running provider publication merely to schedule maintenance.
+      if (!System.Threading.Monitor.TryEnter(_PublicationGate)) { return false; }
+      try {
+        if (_Disposed || _Closing || _Queued.Count == 0 ||
+            (_FlushTask != null && !_FlushTask.IsCompleted) || Stopwatch.GetTimestamp() < _NextAttempt) { return false; }
+        _FlushTask = Task.Run(() => this.RunTriggeredFlush());
+        return true;
+      } finally {
+        System.Threading.Monitor.Exit(_PublicationGate);
+      }
+    }
+
+    /// <summary>Runs a finite batch, retaining any failure for host diagnostics.</summary>
+    private void RunTriggeredFlush() {
+      try {
+        this.FlushPendingWrites(_FlushBatchSize);
+      } catch (IOException ex) {
+        this.RememberFlushFailure(ex);
+      } catch (InvalidDataException ex) {
+        this.RememberFlushFailure(ex);
+      } catch (UnauthorizedAccessException ex) {
+        this.RememberFlushFailure(ex);
+      } catch (ObjectDisposedException) {
+        // Closing the context may cancel a scheduled but not yet started batch.
+      }
+    }
+
+    /// <summary>Records a failed attempt and prevents immediate retries on subsequent access.</summary>
+    private void RememberFlushFailure(Exception error) {
+      lock (_PublicationGate) {
+        _LastFlushError = error;
+        _NextAttempt = Stopwatch.GetTimestamp() + _RetryDelayTicks;
+      }
+    }
+
+    /// <summary>Returns the last deferred publication failure, including unexpected task faults.</summary>
+    internal Exception GetLastFlushError() {
+      lock (_PublicationGate) {
+        if (_FlushTask != null && _FlushTask.IsFaulted) { return _FlushTask.Exception; }
+        return _LastFlushError;
+      }
+    }
+
     /// <summary>Returns the current number of locally accepted but not confirmed mutations.</summary>
     internal int PendingWrites() {
       lock (_PublicationGate) { return _Queued.Count; }
@@ -292,6 +354,8 @@ namespace System.Data.Fuse.JsonFileEngine {
           _QueuedKeys.Remove(key);
           completed++;
         }
+        _LastFlushError = null;
+        _NextAttempt = 0;
         return completed;
       }
     }
@@ -310,9 +374,23 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// Volatile pending entries must be flushed explicitly before disposal.
     /// </summary>
     public void Dispose() {
+      Task active;
       lock (_PublicationGate) {
         if (_Disposed) { return; }
+        _Closing = true;
+        active = _FlushTask;
+      }
+      // Wait outside the gate; never deadlock a scheduled finite flush.
+      if (active != null) {
+        try {
+          active.GetAwaiter().GetResult();
+        } catch (Exception ex) when (active.IsFaulted) {
+          this.RememberFlushFailure(ex);
+        }
+      }
+      lock (_PublicationGate) {
         if (_WriteMode == DatabaseWriteMode.VolatileWriteBehind && _Queued.Count > 0) {
+          _Closing = false;
           throw new InvalidOperationException("Flush volatile pending writes before disposing.");
         }
         _Disposed = true;
