@@ -176,6 +176,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// No time-based deletion, no history pruning, and no autonomous GC.
     /// </summary>
     internal HistoryCompactionResult CompactHistory(JToken key, bool offlineMaintenanceConfirmed) {
+      _Storage.RequireWriteThrough();
       if (!offlineMaintenanceConfirmed) {
         throw new InvalidOperationException("Compaction requires all clients quiesced, a verified backup and upgraded readers.");
       }

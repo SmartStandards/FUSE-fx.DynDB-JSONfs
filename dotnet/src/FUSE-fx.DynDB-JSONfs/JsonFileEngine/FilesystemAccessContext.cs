@@ -9,7 +9,7 @@ using Newtonsoft.Json.Linq;
 
 namespace System.Data.Fuse.JsonFileEngine {
   /// <summary>Explicit schema and repository lifecycle for a logical JSON database.</summary>
-  public sealed class FilesystemAccessContext {
+  public sealed class FilesystemAccessContext : IDisposable {
     private readonly AfsVersionStorage _Storage;
     private readonly DiagnosticCounters _Diagnostics = new DiagnosticCounters();
     private readonly VersionCache _Cache;
@@ -23,10 +23,9 @@ namespace System.Data.Fuse.JsonFileEngine {
     private FilesystemUniversalRepository _Universal;
 
     /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
-    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864) {
+    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null) {
       if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
       if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
-      _Storage = new AfsVersionStorage(storage, maxVersionBytes, _Diagnostics, useBatchedInventory, maxPendingVisibilityBytes);
       _Resolved = new ResolvedRecordCache(resolvedCacheEntries, resolvedCacheBytes);
       _Predicates = new PredicateResultIndex(predicateIndexEntries);
       _Cache = new VersionCache(cacheEntries, cacheBytes, _Diagnostics);
@@ -34,6 +33,20 @@ namespace System.Data.Fuse.JsonFileEngine {
       JObject snapshot = JObject.FromObject(schema);
       _Schema = snapshot.ToObject<SchemaRoot>();
       _SchemaId = VersionCodec.Hash(VersionCodec.Canonical(snapshot).ToString(Formatting.None));
+      _Storage = new AfsVersionStorage(storage, maxVersionBytes, _Diagnostics, useBatchedInventory, maxPendingVisibilityBytes, writeMode, journalDirectory, _Root);
+    }
+
+    /// <summary>Returns the number of deferred provider publications.</summary>
+    public int PendingWrites { get { return _Storage.PendingWrites(); } }
+
+    /// <summary>Synchronously drains up to the requested number of queued intents.</summary>
+    public int FlushPendingWrites(int maximum = int.MaxValue) {
+      return _Storage.FlushPendingWrites(maximum);
+    }
+
+    /// <summary>Closes the local spool lease. Durable unflushed intents survive restart.</summary>
+    public void Dispose() {
+      _Storage.Dispose();
     }
 
     /// <summary>Returns cumulative, thread-safe operation counters for this database context.</summary>

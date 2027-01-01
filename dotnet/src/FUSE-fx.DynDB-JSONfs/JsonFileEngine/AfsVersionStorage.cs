@@ -6,7 +6,7 @@ using System.Linq;
 
 namespace System.Data.Fuse.JsonFileEngine {
   /// <summary>Immutable document transport through the existing AFS contract.</summary>
-  internal sealed class AfsVersionStorage {
+  internal sealed class AfsVersionStorage : IDisposable {
     private readonly IAfsRepository _Repository;
     private readonly int _MaxBytes;
     private readonly DiagnosticCounters _Diagnostics;
@@ -15,9 +15,14 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly Dictionary<string, byte[]> _PendingVisibility = new Dictionary<string, byte[]>(StringComparer.Ordinal);
     private readonly long _MaxPendingBytes;
     private long _PendingBytes;
+    private readonly Queue<string> _Queued = new Queue<string>();
+    private readonly HashSet<string> _QueuedKeys = new HashSet<string>(StringComparer.Ordinal);
+    private readonly DatabaseWriteMode _WriteMode;
+    private readonly WriteBehindJournal _Journal;
+    private bool _Disposed;
 
     /// <summary>Creates a path-key storage adapter.</summary>
-    internal AfsVersionStorage(IAfsRepository repository, int maxBytes, DiagnosticCounters diagnostics, bool useBatchedInventory = false, long maxPendingBytes = 67108864) {
+    internal AfsVersionStorage(IAfsRepository repository, int maxBytes, DiagnosticCounters diagnostics, bool useBatchedInventory = false, long maxPendingBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, string databaseRoot = null) {
       if (repository == null) { throw new ArgumentNullException(nameof(repository)); }
       if (maxBytes <= 0) { throw new ArgumentOutOfRangeException(nameof(maxBytes)); }
       _Repository = repository;
@@ -29,6 +34,26 @@ namespace System.Data.Fuse.JsonFileEngine {
       AfsAttributeDescriptor[] attributes = repository.GetAvailableAttributes();
       if (attributes.Length == 0 || attributes[0].AttributeName != AfsWellknownAttributeNames.FileFullName) {
         throw new NotSupportedException("JSONfs requires an AFS path-key provider.");
+      }
+      if (!Enum.IsDefined(typeof(DatabaseWriteMode), writeMode)) { throw new ArgumentOutOfRangeException(nameof(writeMode)); }
+      _WriteMode = writeMode;
+      if (writeMode == DatabaseWriteMode.DurableWriteBehind) {
+        _Journal = new WriteBehindJournal(journalDirectory, VersionCodec.Hash(repository.GetOriginIdentity() + "\\n" + databaseRoot));
+        try {
+          foreach (KeyValuePair<string, byte[]> intent in _Journal.Load()) {
+            if (!intent.Key.StartsWith(databaseRoot + "/", StringComparison.Ordinal) ||
+                intent.Key.IndexOf('\\') >= 0 || intent.Key.Split('/').Any((segment) => segment == "." || segment == "..") ||
+                !intent.Key.EndsWith(".json", StringComparison.Ordinal)) {
+              throw new InvalidDataException("Invalid journal path.");
+            }
+            VersionCodec.Decode(intent.Value);
+            this.EnsureCapacity(intent.Value);
+            this.RememberQueued(intent.Key, intent.Value);
+          }
+        } catch {
+          _Journal.Dispose();
+          throw;
+        }
       }
     }
 
@@ -61,7 +86,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       lock (_PublicationGate) {
         foreach (string file in result) {
           byte[] bytes;
-          if (_PendingVisibility.TryGetValue(file, out bytes)) {
+          if (!_QueuedKeys.Contains(file) && _PendingVisibility.TryGetValue(file, out bytes)) {
             _PendingVisibility.Remove(file);
             _PendingBytes -= bytes.LongLength;
           }
@@ -146,6 +171,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// <summary>Deletes an individually verified redundant physical version during offline maintenance only.</summary>
     internal bool DeleteArchivedFile(string file) {
       lock (_PublicationGate) {
+        if (_WriteMode != DatabaseWriteMode.WriteThrough) { throw new InvalidOperationException("Compaction requires write-through mode."); }
         if (!_Repository.TryDeleteFile(file)) { return false; }
         byte[] pending;
         if (_PendingVisibility.TryGetValue(file, out pending)) {
@@ -190,28 +216,107 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Publishes a new file without overwriting any previous version.</summary>
     internal void Publish(string key, byte[] bytes) {
-      if (bytes.Length == 0 || bytes.Length > _MaxBytes) { throw new InvalidDataException("Version exceeds configured size."); }
       lock (_PublicationGate) {
-        if (_PendingBytes > _MaxPendingBytes - bytes.LongLength) {
-          throw new IOException("Local publication visibility budget exhausted; refresh provider listings before writing again.");
+        this.EnsureOpen();
+        this.EnsureCapacity(bytes);
+        if (_WriteMode != DatabaseWriteMode.WriteThrough) {
+          if (_Journal != null) { _Journal.Append(key, bytes); }
+          this.RememberQueued(key, bytes);
+          return;
         }
-        try {
-          this.PublishProvider(key, bytes);
-        } catch (IOException publicationError) {
-          // A lost response is not evidence that the file was never committed.
-          // Accept only the exact attempted immutable bytes, never a partial file.
-          try {
-            if (!this.ReadProvider(key).SequenceEqual(bytes)) {
-              throw new IOException("Attempted publication differs from provider content.");
-            }
-          } catch (IOException verificationError) {
-            throw new PublicationUncertainException(PublicationReceipt.Create(key, bytes), publicationError, verificationError);
-          } catch (InvalidDataException verificationError) {
-            throw new PublicationUncertainException(PublicationReceipt.Create(key, bytes), publicationError, verificationError);
-          }
-        }
+        this.PublishVerified(key, bytes);
         _PendingVisibility.Add(key, (byte[])bytes.Clone());
         _PendingBytes += bytes.LongLength;
+      }
+    }
+
+    /// <summary>Checks bounded admission before any journal or provider write.</summary>
+    private void EnsureCapacity(byte[] bytes) {
+      if (bytes.Length == 0 || bytes.Length > _MaxBytes) { throw new InvalidDataException("Version exceeds configured size."); }
+      if (_PendingBytes > _MaxPendingBytes - bytes.LongLength) {
+        throw new IOException("Local publication budget exhausted; flush queued writes and refresh provider listings.");
+      }
+    }
+
+    /// <summary>Shares the existing visibility overlay with queued mutations.</summary>
+    private void RememberQueued(string key, byte[] bytes) {
+      _PendingVisibility.Add(key, (byte[])bytes.Clone());
+      _PendingBytes += bytes.LongLength;
+      _Queued.Enqueue(key);
+      _QueuedKeys.Add(key);
+    }
+
+    /// <summary>Performs an immutable publication and verifies an uncertain response.</summary>
+    private void PublishVerified(string key, byte[] bytes) {
+      try {
+        this.PublishProvider(key, bytes);
+      } catch (IOException publicationError) {
+        try {
+          if (!this.ReadProvider(key).SequenceEqual(bytes)) {
+            throw new IOException("Attempted publication differs from provider content.");
+          }
+        } catch (IOException verificationError) {
+          throw new PublicationUncertainException(PublicationReceipt.Create(key, bytes), publicationError, verificationError);
+        } catch (InvalidDataException verificationError) {
+          throw new PublicationUncertainException(PublicationReceipt.Create(key, bytes), publicationError, verificationError);
+        }
+      }
+    }
+
+    /// <summary>Returns the current number of locally accepted but not confirmed mutations.</summary>
+    internal int PendingWrites() {
+      lock (_PublicationGate) { return _Queued.Count; }
+    }
+
+    /// <summary>Publishes queued intents in FIFO order. Failure leaves the head intact for retry.
+    /// The original immutable path and bytes never change across attempts.
+    /// </summary>
+    internal int FlushPendingWrites(int maximum) {
+      if (maximum <= 0) { throw new ArgumentOutOfRangeException(nameof(maximum)); }
+      lock (_PublicationGate) {
+        this.EnsureOpen();
+        int completed = 0;
+        while (_Queued.Count > 0 && completed < maximum) {
+          string key = _Queued.Peek();
+          byte[] bytes = _PendingVisibility[key];
+          // A previous attempt may already have succeeded. Never overwrite existing content.
+          if (_Repository.CheckFileExists(key)) {
+            if (!this.ReadProvider(key).SequenceEqual(bytes)) {
+              throw new IOException("Queued publication conflicts with existing immutable content: " + key);
+            }
+          } else {
+            this.PublishVerified(key, bytes);
+          }
+          if (_Journal != null) { _Journal.Complete(key); }
+          _Queued.Dequeue();
+          _QueuedKeys.Remove(key);
+          completed++;
+        }
+        return completed;
+      }
+    }
+
+    /// <summary>Refuses offline compaction in deferred modes before any checkpoint is written.</summary>
+    internal void RequireWriteThrough() {
+      if (_WriteMode != DatabaseWriteMode.WriteThrough) { throw new InvalidOperationException("Compaction requires write-through mode."); }
+    }
+
+    /// <summary>Prevents further writes after closing the context.</summary>
+    private void EnsureOpen() {
+      if (_Disposed) { throw new ObjectDisposedException(nameof(AfsVersionStorage)); }
+    }
+
+    /// <summary>Closes local journal ownership. Durable pending entries remain recoverable.
+    /// Volatile pending entries must be flushed explicitly before disposal.
+    /// </summary>
+    public void Dispose() {
+      lock (_PublicationGate) {
+        if (_Disposed) { return; }
+        if (_WriteMode == DatabaseWriteMode.VolatileWriteBehind && _Queued.Count > 0) {
+          throw new InvalidOperationException("Flush volatile pending writes before disposing.");
+        }
+        _Disposed = true;
+        if (_Journal != null) { _Journal.Dispose(); }
       }
     }
 

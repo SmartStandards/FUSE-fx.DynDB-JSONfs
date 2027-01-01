@@ -502,6 +502,51 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.AreEqual(1, Directory.GetFiles(_Root, "*.json", SearchOption.AllDirectories).Length);
     }
 
+    /// <summary>Verifies durable local acknowledgment, restart and stable publication identity.</summary>
+    [TestMethod]
+    public void DurableWriteBehindRestartsAndFlushes() {
+      string journal = Path.Combine(Path.GetTempPath(), "jsonfs-journal-" + Guid.NewGuid().ToString("N"));
+      try {
+        using (FilesystemAccessContext first = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema(),
+          writeMode: DatabaseWriteMode.DurableWriteBehind, journalDirectory: journal)) {
+          FilesystemRepository<TestRecord, int> typed = first.Repo<TestRecord, int>();
+          typed.TryAddEntity(new TestRecord { Id = 42, Left = "queued" });
+          typed.TryUpdateEntityFields(new Dictionary<string, object> { { "Id", 42 }, { "Left", "updated" } });
+          Assert.AreEqual(2, first.PendingWrites);
+          Assert.AreEqual("updated", typed.GetEntitiesByKey(new int[] { 42 })[0].Left);
+          Assert.IsNull(this.Open().GetEntitiesByKey(new int[] { 42 })[0]);
+          Assert.AreEqual(0L, first.GetDiagnostics().Publications);
+        }
+        using (FilesystemAccessContext recovered = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema(),
+          writeMode: DatabaseWriteMode.DurableWriteBehind, journalDirectory: journal)) {
+          Assert.AreEqual(2, recovered.PendingWrites);
+          Assert.AreEqual("updated", recovered.Repo<TestRecord, int>().GetEntitiesByKey(new int[] { 42 })[0].Left);
+          Assert.AreEqual(1, recovered.FlushPendingWrites(1));
+          Assert.AreEqual("queued", this.Open().GetEntitiesByKey(new int[] { 42 })[0].Left);
+          Assert.AreEqual(1, recovered.FlushPendingWrites());
+          Assert.AreEqual(0, recovered.PendingWrites);
+        }
+        Assert.AreEqual("updated", this.Open().GetEntitiesByKey(new int[] { 42 })[0].Left);
+        Assert.AreEqual(2, Directory.GetFiles(_Root, "*.json", SearchOption.AllDirectories).Length);
+      } finally {
+        if (Directory.Exists(journal)) { Directory.Delete(journal, true); }
+      }
+    }
+
+    /// <summary>Verifies volatile acknowledgment and explicit drain.</summary>
+    [TestMethod]
+    public void VolatileWriteBehindFlushes() {
+      using (FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema(),
+        writeMode: DatabaseWriteMode.VolatileWriteBehind)) {
+        context.Repo<TestRecord, int>().TryAddEntity(new TestRecord { Id = 42, Left = "queued" });
+        Assert.AreEqual(1, context.PendingWrites);
+        Assert.AreEqual(1, context.UniversalRepo().CountAll(nameof(TestRecord)));
+        Assert.AreEqual(1, context.FlushPendingWrites());
+        Assert.AreEqual(0, context.PendingWrites);
+        Assert.AreEqual("queued", this.Open().GetEntitiesByKey(new int[] { 42 })[0].Left);
+      }
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {
