@@ -411,6 +411,30 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.AreEqual(0L, warm.Publications);
     }
 
+    /// <summary>Verifies a portable receipt after restarting the context, without replaying a mutation.</summary>
+    [TestMethod]
+    public void PublicationReceiptVerification() {
+      FilesystemRepository<TestRecord, int> writer = this.Open();
+      writer.TryAddEntity(new TestRecord { Id = 42, Left = "committed" });
+      string file = Directory.GetFiles(_Root, "*.json", SearchOption.AllDirectories).Single();
+      byte[] bytes = File.ReadAllBytes(file);
+      string digest;
+      using (System.Security.Cryptography.SHA256 algorithm = System.Security.Cryptography.SHA256.Create()) {
+        digest = BitConverter.ToString(algorithm.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+      }
+      string path = "/" + file.Substring(_Root.Length).TrimStart(Path.DirectorySeparatorChar).Replace(Path.DirectorySeparatorChar, '/');
+      PublicationReceipt receipt = new PublicationReceipt(path, digest, bytes.LongLength);
+      FilesystemAccessContext recovered = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema());
+      Assert.AreEqual(PublicationRecoveryStatus.Confirmed, recovered.VerifyPublication(receipt));
+      Assert.AreEqual(0L, recovered.GetDiagnostics().Publications);
+      PublicationReceipt mismatch = new PublicationReceipt(path, new string('0', 64), bytes.LongLength);
+      Assert.AreEqual(PublicationRecoveryStatus.DifferentContent, recovered.VerifyPublication(mismatch));
+      File.Delete(file);
+      Assert.AreEqual(PublicationRecoveryStatus.Unconfirmed, recovered.VerifyPublication(receipt));
+      Assert.ThrowsException<ArgumentException>(() => recovered.VerifyPublication(
+        new PublicationReceipt("/other/database.json", digest, bytes.LongLength)));
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

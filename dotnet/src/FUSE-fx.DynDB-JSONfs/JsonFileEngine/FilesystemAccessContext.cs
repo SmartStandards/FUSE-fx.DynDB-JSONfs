@@ -41,6 +41,21 @@ namespace System.Data.Fuse.JsonFileEngine {
       return _Diagnostics.Snapshot();
     }
 
+    /// <summary>Verifies a previously attempted publication, including after a context restart.
+    /// No mutation is replayed. An unconfirmed result must not be interpreted as a failed write.
+    /// Only paths within this logical database are accepted.
+    /// </summary>
+    public PublicationRecoveryStatus VerifyPublication(PublicationReceipt receipt) {
+      if (receipt == null) { throw new ArgumentNullException(nameof(receipt)); }
+      string path = receipt.VersionPath;
+      if (!path.StartsWith(_Root + "/", StringComparison.Ordinal) ||
+          path.IndexOf('\\') >= 0 || path.Split('/').Any((segment) => segment == "." || segment == "..") ||
+          !path.EndsWith(".json", StringComparison.Ordinal)) {
+        throw new ArgumentException("Receipt is outside the database scope.", nameof(receipt));
+      }
+      return _Storage.VerifyPublication(receipt);
+    }
+
     /// <summary>Persists the configured schema as an immutable version. Call during explicit database installation or schema registration.</summary>
     public void RegisterSchema() {
       string area = _Root + "/schemas/" + _SchemaId;

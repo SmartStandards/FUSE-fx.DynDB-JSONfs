@@ -178,12 +178,35 @@ namespace System.Data.Fuse.JsonFileEngine {
               throw new IOException("Attempted publication differs from provider content.");
             }
           } catch (IOException verificationError) {
-            throw new PublicationUncertainException(key, publicationError, verificationError);
+            throw new PublicationUncertainException(PublicationReceipt.Create(key, bytes), publicationError, verificationError);
+          } catch (InvalidDataException verificationError) {
+            throw new PublicationUncertainException(PublicationReceipt.Create(key, bytes), publicationError, verificationError);
           }
         }
         _PendingVisibility.Add(key, (byte[])bytes.Clone());
         _PendingBytes += bytes.LongLength;
       }
+    }
+
+    /// <summary>Verifies a receipt directly against provider storage without issuing any write.</summary>
+    internal PublicationRecoveryStatus VerifyPublication(PublicationReceipt receipt) {
+      byte[] bytes;
+      try {
+        bytes = this.ReadProvider(receipt.VersionPath);
+      } catch (IOException) {
+        return PublicationRecoveryStatus.Unconfirmed;
+      } catch (InvalidDataException) {
+        return PublicationRecoveryStatus.Unconfirmed;
+      }
+      if (!receipt.Matches(bytes)) { return PublicationRecoveryStatus.DifferentContent; }
+      // Preserve visibility if possible, without allowing verification to exhaust the write budget.
+      lock (_PublicationGate) {
+        if (!_PendingVisibility.ContainsKey(receipt.VersionPath) && _PendingBytes <= _MaxPendingBytes - bytes.LongLength) {
+          _PendingVisibility.Add(receipt.VersionPath, bytes);
+          _PendingBytes += bytes.LongLength;
+        }
+      }
+      return PublicationRecoveryStatus.Confirmed;
     }
 
     /// <summary>Performs one immutable provider publication without retrying or overwriting.</summary>
