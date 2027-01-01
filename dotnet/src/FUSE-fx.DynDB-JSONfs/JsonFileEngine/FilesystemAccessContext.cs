@@ -50,7 +50,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       if (string.IsNullOrWhiteSpace(rootPath) || !rootPath.StartsWith("/", StringComparison.Ordinal)) {
         throw new ArgumentException("Absolute AFS root path required.", nameof(rootPath));
       }
-      if (rootPath.IndexOfAny(new char[] { '\\', '*', '?', '[', ']', '{', '}', '!', ':', '\\0' }) >= 0 ||
+      if (rootPath.IndexOfAny(new char[] { '\\', '*', '?', '[', ']', '{', '}', '!', ':', '\0' }) >= 0 ||
           rootPath.Split('/').Any((segment) => segment == "." || segment == "..")) {
         throw new ArgumentException("AFS root must be a literal directory without traversal.", nameof(rootPath));
       }

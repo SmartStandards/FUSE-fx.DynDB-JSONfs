@@ -41,6 +41,7 @@
   <Import Project="..\FUSE-fx.DynDB-JSONfs\FUSE-fx.DynDB-JSONfs.projitems" Label="Shared" />
 
   <ItemGroup>
+    <Reference Include="System.Net.Http" />
     <PackageReference Include="FUSE-fx.EntityAnnotations" Version="4.3.0" />
     <PackageReference Include="FUSE-fx.ModelDescription" Version="2.1.0" />
     <PackageReference Include="FUSE-fx.ModelReader" Version="0.3.0" />

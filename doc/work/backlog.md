@@ -97,3 +97,6 @@ CI 53152030924 succeeded on previous passive flush increment. New guard and mult
 
 ## Startup convenience
 Schema evolution CI 53152939228 succeeded. Added local/UNC path and explicit provider-relative root constructor overloads with shared engine configuration and AFS.Common package dependency across all targets. Local paths are normalized and created if needed. Provider roots reject traversal and glob syntax. Tests cover equivalent physical paths, isolation and traversal rejection. Actual UNC share qualification remains external; CI pending.
+
+## AFS exception boundary audit
+Fixed startup root-path null-character literal (CI 53153813932 CS1012). Normalize expected provider I/O/access/network/timeout/cancellation failures for listings, reads, deletes and existence checks; uncertain writes now verify exact bytes for these exceptions, including failures during create and cleanup. OTP cleanup attempts retain both original and cleanup failures. Journal head remains intact on failed publication; no automatic overwrite or deletion of damaged provider files. Remaining limitations: providers that swallow listing failures and return empty cannot be distinguished under IAfsRepository; incomplete provider files need explicit repair, provider-specific exception types outside the recognized set are not normalized, no full fault-injection suite yet. CI pending.

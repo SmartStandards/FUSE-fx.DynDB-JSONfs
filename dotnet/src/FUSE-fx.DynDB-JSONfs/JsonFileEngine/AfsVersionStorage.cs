@@ -5,6 +5,9 @@ using System.IO.Abstraction;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http;
+using System.Security;
 
 namespace System.Data.Fuse.JsonFileEngine {
   /// <summary>Immutable document transport through the existing AFS contract.</summary>
@@ -69,6 +72,23 @@ namespace System.Data.Fuse.JsonFileEngine {
       }
     }
 
+    /// <summary>Recognizes transport and access failures, not programming errors or fatal runtime failures.</summary>
+    private static bool IsProviderFailure(Exception error) {
+      return error is IOException || error is InvalidDataException ||
+        error is UnauthorizedAccessException || error is SecurityException ||
+        error is TimeoutException || error is WebException || error is HttpRequestException ||
+        error is OperationCanceledException;
+    }
+
+    /// <summary>Executes a provider call with a consistent database I/O exception boundary.</summary>
+    private T InvokeProvider<T>(string operation, string path, Func<T> invoke) {
+      try {
+        return invoke();
+      } catch (Exception ex) when (IsProviderFailure(ex)) {
+        throw new IOException("AFS " + operation + " failed: " + path, ex);
+      }
+    }
+
     /// <summary>Returns the provider origin identifier.</summary>
     internal string GetOriginIdentity() {
       return _Repository.GetOriginIdentity();
@@ -80,7 +100,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       Dictionary<string, string> filter = new Dictionary<string, string>();
       filter.Add(AfsWellknownAttributeNames.Directory, area);
       _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
-      string[] files = _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0);
+      string[] files = this.InvokeProvider("listing", area, () => _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0));
       if (files == null) { throw new IOException("AFS listing failed: " + area); }
       return this.MergeVisibleFiles(area, files, false);
     }
@@ -118,9 +138,11 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// <summary>Lists immediate record areas for table scans.</summary>
     internal string[] ListAreas(string area) {
       this.TryTriggerFlush();
-      bool readOnly;
       _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
-      string[] areas = _Repository.GetValueRange(AfsWellknownAttributeNames.Directory, area + "/*", out readOnly);
+      string[] areas = this.InvokeProvider("area listing", area, () => {
+        bool readOnly;
+        return _Repository.GetValueRange(AfsWellknownAttributeNames.Directory, area + "/*", out readOnly);
+      });
       if (areas == null) { throw new IOException("AFS area listing failed: " + area); }
       HashSet<string> result = new HashSet<string>(areas.Where((key) => key.StartsWith(area + "/", StringComparison.Ordinal) &&
         key.Substring(area.Length + 1).IndexOf('/') < 0), StringComparer.Ordinal);
@@ -147,7 +169,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       Dictionary<string, string> filter = new Dictionary<string, string>();
       filter.Add(AfsWellknownAttributeNames.Directory, area + "/*");
       _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
-      string[] files = _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0);
+      string[] files = this.InvokeProvider("listing", area, () => _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0));
       if (files == null) { throw new IOException("AFS batch inventory failed: " + area); }
       files = this.MergeVisibleFiles(area, files, true);
       Dictionary<string, List<string>> groups = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -176,7 +198,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       Dictionary<string, string> filter = new Dictionary<string, string>();
       filter.Add(AfsWellknownAttributeNames.Directory, area);
       _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
-      string[] files = _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0);
+      string[] files = this.InvokeProvider("listing", area, () => _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0));
       if (files == null) { throw new IOException("AFS listing failed: " + area); }
       return files.Where((file) => file != null && file.StartsWith(area + "/", StringComparison.Ordinal) &&
         file.Substring(area.Length + 1).IndexOf('/') < 0 && file.EndsWith(".json", StringComparison.Ordinal))
@@ -187,7 +209,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     internal bool DeleteArchivedFile(string file) {
       lock (_PublicationGate) {
         if (_WriteMode != DatabaseWriteMode.WriteThrough) { throw new InvalidOperationException("Compaction requires write-through mode."); }
-        if (!_Repository.TryDeleteFile(file)) { return false; }
+        if (!this.InvokeProvider("delete", file, () => _Repository.TryDeleteFile(file))) { return false; }
         byte[] pending;
         if (_PendingVisibility.TryGetValue(file, out pending)) {
           _PendingVisibility.Remove(file);
@@ -208,14 +230,15 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Reads provider bytes directly, bypassing local visibility state during recovery.</summary>
     internal byte[] ReadProvider(string key) {
-      string otp;
+      string otp = null;
       string mime;
       long size;
+      Exception failure = null;
       _Diagnostics.Add(DiagnosticCounters.Counter.VersionReadAttempts);
-      if (!_Repository.TryBeginPullFileContent(key, out mime, out size, out otp)) {
-        throw new IOException("Version unavailable: " + key);
-      }
       try {
+        if (!_Repository.TryBeginPullFileContent(key, out mime, out size, out otp)) {
+          throw new IOException("Version unavailable: " + key);
+        }
         if (size <= 0 || size > _MaxBytes) { throw new InvalidDataException("Invalid version size: " + key); }
         byte[] bytes;
         if (!_Repository.TryPullFileContent(ref otp, out bytes, false, 0, size) || bytes == null || bytes.LongLength != size) {
@@ -224,8 +247,25 @@ namespace System.Data.Fuse.JsonFileEngine {
         _Diagnostics.Add(DiagnosticCounters.Counter.VersionReads);
         _Diagnostics.Add(DiagnosticCounters.Counter.BytesRead, bytes.LongLength);
         return bytes;
+      } catch (Exception ex) when (IsProviderFailure(ex)) {
+        failure = ex;
+        throw new IOException("AFS read failed: " + key, ex);
       } finally {
-        if (!string.IsNullOrEmpty(otp)) { _Repository.ContentOperationComplete(otp); }
+        this.ReleaseContentOperation(otp, key, failure);
+      }
+    }
+
+    /// <summary>Releases provider handles without hiding an original transport failure.</summary>
+    private void ReleaseContentOperation(string otp, string key, Exception originalFailure) {
+      if (string.IsNullOrEmpty(otp)) { return; }
+      try {
+        _Repository.ContentOperationComplete(otp);
+      } catch (Exception ex) when (IsProviderFailure(ex)) {
+        if (originalFailure != null) {
+          throw new IOException("AFS content operation and cleanup failed: " + key,
+            new AggregateException(originalFailure, ex));
+        }
+        throw new IOException("AFS content cleanup failed: " + key, ex);
       }
     }
 
@@ -284,14 +324,12 @@ namespace System.Data.Fuse.JsonFileEngine {
     private void PublishVerified(string key, byte[] bytes) {
       try {
         this.PublishProvider(key, bytes);
-      } catch (IOException publicationError) {
+      } catch (Exception publicationError) when (IsProviderFailure(publicationError)) {
         try {
           if (!this.ReadProvider(key).SequenceEqual(bytes)) {
             throw new IOException("Attempted publication differs from provider content.");
           }
-        } catch (IOException verificationError) {
-          throw new PublicationUncertainException(PublicationReceipt.Create(key, bytes), publicationError, verificationError);
-        } catch (InvalidDataException verificationError) {
+        } catch (Exception verificationError) when (IsProviderFailure(verificationError)) {
           throw new PublicationUncertainException(PublicationReceipt.Create(key, bytes), publicationError, verificationError);
         }
       }
@@ -363,7 +401,7 @@ namespace System.Data.Fuse.JsonFileEngine {
           string key = _Queued.Peek();
           byte[] bytes = _PendingVisibility[key];
           // A previous attempt may already have succeeded. Never overwrite existing content.
-          if (_Repository.CheckFileExists(key)) {
+          if (this.InvokeProvider("existence check", key, () => _Repository.CheckFileExists(key))) {
             if (!this.ReadProvider(key).SequenceEqual(bytes)) {
               throw new IOException("Queued publication conflicts with existing immutable content: " + key);
             }
@@ -448,21 +486,25 @@ namespace System.Data.Fuse.JsonFileEngine {
       attributes.Add(AfsWellknownAttributeNames.FileFullName, key);
       attributes.Add(AfsWellknownAttributeNames.Directory, key.Substring(0, separator));
       attributes.Add(AfsWellknownAttributeNames.FileName, key.Substring(separator + 1));
-      string otp;
+      string otp = null;
       string intendedKey;
+      Exception failure = null;
       _Diagnostics.Add(DiagnosticCounters.Counter.PublicationAttempts);
-      if (!_Repository.TryBeginCreateNewFile(attributes, "application/json", out otp, out intendedKey)) {
-        throw new IOException("Version creation rejected: " + key);
-      }
       try {
+        if (!_Repository.TryBeginCreateNewFile(attributes, "application/json", out otp, out intendedKey)) {
+          throw new IOException("Version creation rejected: " + key);
+        }
         if (!string.Equals(key, intendedKey, StringComparison.Ordinal)) {
           throw new IOException("Unexpected AFS version key: " + intendedKey);
         }
         if (!_Repository.TryPushFileContent(ref otp, bytes, false)) {
           throw new IOException("Publication outcome uncertain: " + key);
         }
+      } catch (Exception ex) when (IsProviderFailure(ex)) {
+        failure = ex;
+        throw;
       } finally {
-        if (!string.IsNullOrEmpty(otp)) { _Repository.ContentOperationComplete(otp); }
+        this.ReleaseContentOperation(otp, key, failure);
       }
       _Diagnostics.Add(DiagnosticCounters.Counter.Publications);
       _Diagnostics.Add(DiagnosticCounters.Counter.BytesPublished, bytes.LongLength);
