@@ -617,6 +617,44 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.ThrowsException<ArgumentException>(() => new FilesystemAccessContext(provider, "/../outside", this.Schema()));
     }
 
+    /// <summary>A partially published durable intent is retained and repaired only under explicit maintenance.</summary>
+    [TestMethod]
+    public void RepairInterruptedDurablePublication() {
+      string journal = Path.Combine(Path.GetTempPath(), "jsonfs-journal-" + Guid.NewGuid().ToString("N"));
+      try {
+        using (FilesystemAccessContext context = new FilesystemAccessContext(_Root, this.Schema(),
+          writeMode: DatabaseWriteMode.DurableWriteBehind, journalDirectory: journal, flushBatchSize: 0)) {
+          context.Repo<TestRecord, int>().TryAddEntity(new TestRecord { Id = 42, Left = "repair" });
+          string intentFile = Directory.GetFiles(journal, "*.intent").Single();
+          Newtonsoft.Json.Linq.JObject intent = (Newtonsoft.Json.Linq.JObject)Newtonsoft.Json.Linq.JObject.Parse(File.ReadAllText(intentFile))["payload"];
+          byte[] expected = Convert.FromBase64String((string)intent["bytes"]);
+          string target = Path.Combine(_Root, ((string)intent["path"]).TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+          Directory.CreateDirectory(Path.GetDirectoryName(target));
+          File.WriteAllBytes(target, expected.Take(12).ToArray());
+          Assert.ThrowsException<IOException>(() => context.FlushPendingWrites());
+          Assert.AreEqual(1, context.PendingWrites);
+          Assert.ThrowsException<InvalidOperationException>(() => context.RepairPendingPublication(false));
+          Assert.IsTrue(context.RepairPendingPublication(true));
+          Assert.AreEqual(0, context.PendingWrites);
+          CollectionAssert.AreEqual(expected, File.ReadAllBytes(target));
+          Assert.AreEqual("repair", this.Open().GetEntitiesByKey(new int[] { 42 })[0].Left);
+        }
+      } finally {
+        if (Directory.Exists(journal)) { Directory.Delete(journal, true); }
+      }
+    }
+
+    /// <summary>Missing provider root must fail rather than report a missing record.</summary>
+    [TestMethod]
+    public void UnavailableLocalRootFailsClosed() {
+      string directory = Path.Combine(_Root, "lost");
+      using (FilesystemAccessContext context = new FilesystemAccessContext(directory, this.Schema())) {
+        FilesystemRepository<TestRecord, int> repository = context.Repo<TestRecord, int>();
+        Directory.Delete(directory);
+        Assert.ThrowsException<IOException>(() => repository.GetEntitiesByKey(new int[] { 42 }));
+      }
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

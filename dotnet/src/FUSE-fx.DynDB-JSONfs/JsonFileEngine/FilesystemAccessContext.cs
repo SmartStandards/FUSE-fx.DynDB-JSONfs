@@ -42,7 +42,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       if (string.IsNullOrWhiteSpace(localRootPath)) { throw new ArgumentException("Local root path required.", nameof(localRootPath)); }
       string fullPath = Path.GetFullPath(localRootPath);
       Directory.CreateDirectory(fullPath);
-      return new AfsLocalRepository(fullPath);
+      return new AfsLocalRepository(fullPath, true);
     }
 
     /// <summary>Normalizes a literal AFS directory without allowing traversal or wildcard filters.</summary>
@@ -60,6 +60,8 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
     public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000, bool guardSchemaEvolution = false, string rootPath = "/") {
       if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
+      AfsLocalRepository local = storage as AfsLocalRepository;
+      if (local != null) { local.EnableStrictEnumeration(); }
       if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
       _Resolved = new ResolvedRecordCache(resolvedCacheEntries, resolvedCacheBytes);
       _Predicates = new PredicateResultIndex(predicateIndexEntries);
@@ -98,6 +100,11 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// <summary>Synchronously drains up to the requested number of queued intents.</summary>
     public int FlushPendingWrites(int maximum = int.MaxValue) {
       return _Storage.FlushPendingWrites(maximum);
+    }
+
+    /// <summary>Repairs an interrupted queued publication under explicitly confirmed exclusive maintenance.</summary>
+    public bool RepairPendingPublication(bool offlineMaintenanceConfirmed) {
+      return _Storage.RepairPendingPublication(offlineMaintenanceConfirmed);
     }
 
     /// <summary>Closes the local spool lease. Durable unflushed intents survive restart.</summary>

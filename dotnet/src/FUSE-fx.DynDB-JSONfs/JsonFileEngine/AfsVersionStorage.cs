@@ -419,6 +419,90 @@ namespace System.Data.Fuse.JsonFileEngine {
       }
     }
 
+    /// <summary>Repairs the oldest queued publication under external exclusive maintenance.
+    /// The original intent remains in the queue until exact provider confirmation.
+    /// A valid but different immutable document is never overwritten or deleted.
+    /// </summary>
+    internal bool RepairPendingPublication(bool offlineMaintenanceConfirmed) {
+      if (!offlineMaintenanceConfirmed) {
+        throw new InvalidOperationException("Repair requires all other clients stopped and a verified backup.");
+      }
+      if (_PublicationGuard != null) { _PublicationGuard(); }
+      lock (_PublicationGate) {
+        this.EnsureOpen();
+        if (_FlushTask != null && !_FlushTask.IsCompleted) {
+          throw new InvalidOperationException("A deferred flush is active; retry repair after it finishes.");
+        }
+        if (_Queued.Count == 0) { return false; }
+        string key = _Queued.Peek();
+        byte[] expected = _PendingVisibility[key];
+        if (this.InvokeProvider("existence check", key, () => _Repository.CheckFileExists(key))) {
+          byte[] observed = this.ReadRepairCandidate(key);
+          if (!observed.SequenceEqual(expected)) {
+            bool damaged = false;
+            if (observed.Length == 0) {
+              damaged = true;
+            } else {
+              try {
+                VersionCodec.Decode(observed);
+              } catch (InvalidDataException) {
+                damaged = true;
+              } catch (Newtonsoft.Json.JsonException) {
+                damaged = true;
+              } catch (System.Text.DecoderFallbackException) {
+                damaged = true;
+              }
+            }
+            if (!damaged) { throw new InvalidDataException("A valid different publication cannot be repaired automatically: " + key); }
+            // Only a byte-identical prefix is evidence of this intent's interrupted push.
+            if (observed.Length >= expected.Length || !observed.SequenceEqual(expected.Take(observed.Length))) {
+              throw new InvalidDataException("Damaged content is not a prefix of the queued intent: " + key);
+            }
+            if (!this.InvokeProvider("repair deletion", key, () => _Repository.TryDeleteFile(key))) {
+              throw new IOException("Cannot remove interrupted publication: " + key);
+            }
+            this.PublishVerified(key, expected);
+          }
+        } else {
+          this.PublishVerified(key, expected);
+        }
+        if (!this.ReadProvider(key).SequenceEqual(expected)) {
+          throw new IOException("Repair verification failed: " + key);
+        }
+        if (_Journal != null) { _Journal.Complete(key); }
+        _Queued.Dequeue();
+        _QueuedKeys.Remove(key);
+        _LastFlushError = null;
+        _NextAttempt = 0;
+        return true;
+      }
+    }
+
+    /// <summary>Reads a possibly empty interrupted file without treating an I/O failure as damage.</summary>
+    private byte[] ReadRepairCandidate(string key) {
+      string otp = null;
+      string mime;
+      long size;
+      Exception failure = null;
+      try {
+        if (!_Repository.TryBeginPullFileContent(key, out mime, out size, out otp)) {
+          throw new IOException("Repair candidate cannot be read: " + key);
+        }
+        if (size == 0) { return new byte[0]; }
+        if (size < 0 || size > _MaxBytes) { throw new InvalidDataException("Repair candidate exceeds version budget."); }
+        byte[] bytes;
+        if (!_Repository.TryPullFileContent(ref otp, out bytes, false, 0, size) || bytes == null || bytes.LongLength != size) {
+          throw new IOException("Incomplete repair candidate read: " + key);
+        }
+        return bytes;
+      } catch (Exception ex) when (IsProviderFailure(ex)) {
+        failure = ex;
+        throw;
+      } finally {
+        this.ReleaseContentOperation(otp, key, failure);
+      }
+    }
+
     /// <summary>Refuses offline compaction in deferred modes before any checkpoint is written.</summary>
     internal void RequireWriteThrough() {
       if (_WriteMode != DatabaseWriteMode.WriteThrough) { throw new InvalidOperationException("Compaction requires write-through mode."); }

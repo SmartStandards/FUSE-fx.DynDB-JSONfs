@@ -69,3 +69,7 @@ using (FilesystemAccessContext unc = new FilesystemAccessContext(@"\\\\nas\\shar
 using (FilesystemAccessContext remote = new FilesystemAccessContext(afsProvider, "/Customers", schema)) { }
 ```
 The local overload creates the directory if needed and instantiates the original AfsLocalRepository. Provider roots are literal absolute AFS paths, not OS paths. All modes preserve the existing hashed database-name child directory and accept the same engine options. The original constructor remains supported. Local/UNC access uses operating-system credentials; no special Windows interop or SMB client is introduced.
+
+### Provider failures and interrupted intents
+
+Local AFS providers are switched to strict enumeration automatically. This requires AFS.Common containing the strict enumeration implementation (anticipated 2.5.1). For remote providers, listing exceptions must propagate; the contract cannot detect swallowed failures. `RepairPendingPublication(true)` is an explicit offline repair of the oldest queued intent, requiring all other clients stopped and a verified backup. Only empty or exact truncated-prefix content is eligible for deletion and recreation at the original immutable path. Valid divergent content, unreadable files and non-prefix corruption are rejected. The journal is retained until exact readback. No automatic destructive repair, timer or worker. Write-through receipts without retained payload cannot reconstruct missing bytes; restore from backup or use durable write-behind.

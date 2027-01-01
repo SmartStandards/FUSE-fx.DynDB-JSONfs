@@ -6,7 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/FUSE-fx.DynDB-JSONfs.net8.0/FUSE-fx.DynDB-JSONfs.net8.0.csproj" />
-    <PackageReference Include="KornSW.AbstractFileSystem.Common" Version="2.5.0" />
+    <PackageReference Include="KornSW.AbstractFileSystem.Common" Version="2.5.1" />
     <PackageReference Include="FUSE-fx.ModelReader" Version="0.3.0" />
     <PackageReference Include="FUSE-fx.EntityAnnotations" Version="4.3.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
