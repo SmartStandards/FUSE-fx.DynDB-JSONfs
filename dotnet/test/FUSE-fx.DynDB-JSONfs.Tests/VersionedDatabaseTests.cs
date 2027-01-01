@@ -464,6 +464,44 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       Assert.AreEqual(writes, context.GetDiagnostics().Publications);
     }
 
+    /// <summary>Proves packed history survives restart and an edit based on an older detached snapshot.</summary>
+    [TestMethod]
+    public void OfflineHistoryCompactionPreservesAncestry() {
+      FilesystemRepository<TestRecord, int> first = this.Open();
+      first.TryAddEntity(new TestRecord { Id = 42, Left = "old", Right = "old" });
+      FilesystemRepository<TestRecord, int> stale = this.Open();
+      TestRecord original = stale.GetEntitiesByKey(new int[] { 42 })[0];
+      first.TryUpdateEntityFields(new Dictionary<string, object> { { "Id", 42 }, { "Left", "new" } });
+      Assert.ThrowsException<InvalidOperationException>(() => first.CompactHistory(42, false));
+      HistoryCompactionResult compacted = first.CompactHistory(42, true);
+      Assert.AreEqual(2, compacted.DeletedFiles.Length);
+      Assert.AreEqual(0, compacted.RemainingFiles.Length);
+      Assert.AreEqual(1, Directory.GetFiles(_Root, "*.json", SearchOption.AllDirectories).Length);
+      Assert.AreEqual("new", this.Open().GetEntitiesByKey(new int[] { 42 })[0].Left);
+      original.Right = "stale edit";
+      stale.TryUpdateEntity(original);
+      TestRecord result = this.Open().GetEntitiesByKey(new int[] { 42 })[0];
+      Assert.AreEqual("new", result.Left);
+      Assert.AreEqual("stale edit", result.Right);
+      FilesystemAccessContext context = new FilesystemAccessContext(new AfsLocalRepository(_Root), this.Schema());
+      Assert.IsTrue(context.UniversalRepo().Reconcile(nameof(TestRecord), 42));
+      HistoryCompactionResult again = context.UniversalRepo().CompactHistory(nameof(TestRecord), 42, true);
+      Assert.AreEqual(3, again.DeletedFiles.Length);
+      Assert.AreEqual(1, Directory.GetFiles(_Root, "*.json", SearchOption.AllDirectories).Length);
+      Assert.AreEqual("stale edit", this.Open().GetEntitiesByKey(new int[] { 42 })[0].Right);
+    }
+
+    /// <summary>Proves compaction preserves a tombstone instead of resurrecting a record.</summary>
+    [TestMethod]
+    public void OfflineCompactionPreservesTombstone() {
+      FilesystemRepository<TestRecord, int> repository = this.Open();
+      repository.TryAddEntity(new TestRecord { Id = 42 });
+      repository.TryDeleteEntities(new int[] { 42 });
+      Assert.AreEqual(2, repository.CompactHistory(42, true).DeletedFiles.Length);
+      Assert.IsNull(this.Open().GetEntitiesByKey(new int[] { 42 })[0]);
+      Assert.AreEqual(1, Directory.GetFiles(_Root, "*.json", SearchOption.AllDirectories).Length);
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

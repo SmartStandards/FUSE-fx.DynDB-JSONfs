@@ -276,12 +276,14 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Publishes an automatically resolved checkpoint only if multiple compatible heads exist.</summary>
     public bool Reconcile(TKey key) {
-      JToken token = this.Key(key);
-      string[] heads;
-      JObject data = _Store.Read(token, out heads);
-      if (heads.Length < 2) { return false; }
-      _Store.Publish(token, data, data, heads, true, "checkpoint");
-      return true;
+      return _Store.Reconcile(this.Key(key));
+    }
+
+    /// <summary>Compacts physical history without dropping logical ancestry.
+    /// All clients must be stopped, upgraded and backed up before confirmation.
+    /// </summary>
+    public HistoryCompactionResult CompactHistory(TKey key, bool offlineMaintenanceConfirmed) {
+      return _Store.CompactHistory(this.Key(key), offlineMaintenanceConfirmed);
     }
 
     /// <summary>Explicitly chooses a complete existing branch, preserving all other branches in immutable history.

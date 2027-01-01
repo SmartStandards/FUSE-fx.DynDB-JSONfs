@@ -97,6 +97,16 @@ namespace System.Data.Fuse.JsonFileEngine {
     public object[] Massupdate(string entityName, ExpressionTree filter, Dictionary<string, object> fields) { return this.Entity(entityName).Massupdate(filter, fields); }
     /// <summary>Applies a native non-atomic bulk patch with explicit partial outcomes.</summary>
     public object[] MassupdateBySearchExpression(string entityName, string searchExpression, Dictionary<string, object> fields) { return this.Entity(entityName).MassupdateBySearchExpression(searchExpression, fields); }
+    /// <summary>Consolidates compatible heads without deleting any physical file.</summary>
+    public bool Reconcile(string entityName, object key) {
+      return this.Entity(entityName).Reconcile(key);
+    }
+
+    /// <summary>Compacts physical history only under explicit external maintenance guarantees.</summary>
+    public HistoryCompactionResult CompactHistory(string entityName, object key, bool offlineMaintenanceConfirmed) {
+      return this.Entity(entityName).CompactHistory(key, offlineMaintenanceConfirmed);
+    }
+
     /// <summary>Cross-record key changes require a recoverable protocol.</summary>
     public bool TryUpdateKey(string entityName, object currentKey, object newKey) { throw new NotSupportedException(); }
   }

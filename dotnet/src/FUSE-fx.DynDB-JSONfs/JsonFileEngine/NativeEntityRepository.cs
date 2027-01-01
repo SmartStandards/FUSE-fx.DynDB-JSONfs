@@ -235,6 +235,16 @@ namespace System.Data.Fuse.JsonFileEngine {
       return this.MassupdateByKeys(this.Search(search, new string[0], 0, 0).Select((row) => _Mapper.GetKey(row.Key)).ToArray(), fields);
     }
 
+    /// <summary>Consolidates compatible native heads.</summary>
+    internal bool Reconcile(object key) {
+      return _Store.Reconcile(_Mapper.Key(key));
+    }
+
+    /// <summary>Compacts native physical history during externally quiesced maintenance.</summary>
+    internal HistoryCompactionResult CompactHistory(object key, bool offlineMaintenanceConfirmed) {
+      return _Store.CompactHistory(_Mapper.Key(key), offlineMaintenanceConfirmed);
+    }
+
     /// <summary>Publishes tombstones for currently visible keys.</summary>
     internal object[] Delete(object[] keys) {
       List<object> deleted = new List<object>();

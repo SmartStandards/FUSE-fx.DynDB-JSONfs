@@ -129,6 +129,33 @@ namespace System.Data.Fuse.JsonFileEngine {
         new KeyValuePair<string, string[]>(group.Key, group.Value.Distinct(StringComparer.Ordinal).ToArray())).ToArray();
     }
 
+    /// <summary>Obtains an exact provider inventory without the local visibility overlay.
+    /// Used only during externally quiesced maintenance.
+    /// </summary>
+    internal string[] ListProviderFiles(string area) {
+      Dictionary<string, string> filter = new Dictionary<string, string>();
+      filter.Add(AfsWellknownAttributeNames.Directory, area);
+      _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
+      string[] files = _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0);
+      if (files == null) { throw new IOException("AFS listing failed: " + area); }
+      return files.Where((file) => file != null && file.StartsWith(area + "/", StringComparison.Ordinal) &&
+        file.Substring(area.Length + 1).IndexOf('/') < 0 && file.EndsWith(".json", StringComparison.Ordinal))
+        .Distinct(StringComparer.Ordinal).OrderBy((file) => file, StringComparer.Ordinal).ToArray();
+    }
+
+    /// <summary>Deletes an individually verified redundant physical version during offline maintenance only.</summary>
+    internal bool DeleteArchivedFile(string file) {
+      lock (_PublicationGate) {
+        if (!_Repository.TryDeleteFile(file)) { return false; }
+        byte[] pending;
+        if (_PendingVisibility.TryGetValue(file, out pending)) {
+          _PendingVisibility.Remove(file);
+          _PendingBytes -= pending.LongLength;
+        }
+        return true;
+      }
+    }
+
     /// <summary>Reads a complete bounded version; failures never mean a missing entity.</summary>
     internal byte[] Read(string key) {
       lock (_PublicationGate) {
@@ -139,7 +166,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     }
 
     /// <summary>Reads provider bytes directly, bypassing local visibility state during recovery.</summary>
-    private byte[] ReadProvider(string key) {
+    internal byte[] ReadProvider(string key) {
       string otp;
       string mime;
       long size;

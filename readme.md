@@ -44,3 +44,7 @@ dotnet run --project dotnet/test/FUSE-fx.DynDB-JSONfs.Benchmarks/FUSE-fx.DynDB-J
 ```
 
 Use 10000 or 100000 for larger workloads. An optional second argument is an existing local or mounted filesystem parent directory. Only a newly generated benchmark child directory is populated and deleted. Supply the existing FuseSourceRoot MSBuild switch if the required NuGet package is unavailable. The benchmark emits JSON lines with elapsed times, counts and diagnostic deltas; no timing thresholds. CI runs the 1k workload, and the manually triggered scale workflow stores logs as an artifact. Real OneDrive tests require separate provider setup. Fixed cache budgets are held constant across scales.
+
+### Explicit offline history compaction
+
+`typed.CompactHistory(key, true)` or `context.UniversalRepo().CompactHistory(entityName, key, true)` packs complete logical ancestry into a verified checkpoint and then removes redundant physical files. **The caller must stop all readers/writers, upgrade all clients to archive-aware code, verify an independent backup and confirm a complete durable provider inventory before passing true.** This is a lossless physical file-count optimization, not bounded logical retention. Old publication receipts may no longer locate removed physical files. Maximum version size limits compaction. Automatic cleanup is not enabled. The normal Reconcile operation only publishes a merge checkpoint and never deletes files.
