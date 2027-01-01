@@ -11,15 +11,21 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly int _MaxBytes;
     private readonly DiagnosticCounters _Diagnostics;
     private readonly bool _UseBatchedInventory;
+    private readonly object _PublicationGate = new object();
+    private readonly Dictionary<string, byte[]> _PendingVisibility = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+    private readonly long _MaxPendingBytes;
+    private long _PendingBytes;
 
     /// <summary>Creates a path-key storage adapter.</summary>
-    internal AfsVersionStorage(IAfsRepository repository, int maxBytes, DiagnosticCounters diagnostics, bool useBatchedInventory = false) {
+    internal AfsVersionStorage(IAfsRepository repository, int maxBytes, DiagnosticCounters diagnostics, bool useBatchedInventory = false, long maxPendingBytes = 67108864) {
       if (repository == null) { throw new ArgumentNullException(nameof(repository)); }
       if (maxBytes <= 0) { throw new ArgumentOutOfRangeException(nameof(maxBytes)); }
       _Repository = repository;
       _MaxBytes = maxBytes;
       _Diagnostics = diagnostics;
       _UseBatchedInventory = useBatchedInventory;
+      if (maxPendingBytes <= 0) { throw new ArgumentOutOfRangeException(nameof(maxPendingBytes)); }
+      _MaxPendingBytes = maxPendingBytes;
       AfsAttributeDescriptor[] attributes = repository.GetAvailableAttributes();
       if (attributes.Length == 0 || attributes[0].AttributeName != AfsWellknownAttributeNames.FileFullName) {
         throw new NotSupportedException("JSONfs requires an AFS path-key provider.");
@@ -38,8 +44,37 @@ namespace System.Data.Fuse.JsonFileEngine {
       _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
       string[] files = _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0);
       if (files == null) { throw new IOException("AFS listing failed: " + area); }
-      return files.Where((key) => key.StartsWith(area + "/", StringComparison.Ordinal) &&
-        key.Substring(area.Length + 1).IndexOf('/') < 0 && key.EndsWith(".json", StringComparison.Ordinal)).Distinct(StringComparer.Ordinal).ToArray();
+      return this.MergeVisibleFiles(area, files, false);
+    }
+
+    /// <summary>Combines provider discovery with acknowledged local publications not yet observed in listings.</summary>
+    private string[] MergeVisibleFiles(string area, string[] files, bool childAreas) {
+      string prefix = area + "/";
+      HashSet<string> result = new HashSet<string>(StringComparer.Ordinal);
+      foreach (string file in files) {
+        if (file == null || !file.StartsWith(prefix, StringComparison.Ordinal) || !file.EndsWith(".json", StringComparison.Ordinal)) { continue; }
+        string relative = file.Substring(prefix.Length);
+        int separator = relative.IndexOf('/');
+        if ((!childAreas && separator < 0) ||
+            (childAreas && separator > 0 && relative.IndexOf('/', separator + 1) < 0)) { result.Add(file); }
+      }
+      lock (_PublicationGate) {
+        foreach (string file in result) {
+          byte[] bytes;
+          if (_PendingVisibility.TryGetValue(file, out bytes)) {
+            _PendingVisibility.Remove(file);
+            _PendingBytes -= bytes.LongLength;
+          }
+        }
+        foreach (string file in _PendingVisibility.Keys) {
+          if (!file.StartsWith(prefix, StringComparison.Ordinal)) { continue; }
+          string relative = file.Substring(prefix.Length);
+          int separator = relative.IndexOf('/');
+          if ((!childAreas && separator < 0) ||
+              (childAreas && separator > 0 && relative.IndexOf('/', separator + 1) < 0)) { result.Add(file); }
+        }
+      }
+      return result.OrderBy((file) => file, StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>Lists immediate record areas for table scans.</summary>
@@ -48,8 +83,16 @@ namespace System.Data.Fuse.JsonFileEngine {
       _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
       string[] areas = _Repository.GetValueRange(AfsWellknownAttributeNames.Directory, area + "/*", out readOnly);
       if (areas == null) { throw new IOException("AFS area listing failed: " + area); }
-      return areas.Where((key) => key.StartsWith(area + "/", StringComparison.Ordinal) &&
-        key.Substring(area.Length + 1).IndexOf('/') < 0).Distinct(StringComparer.Ordinal).ToArray();
+      HashSet<string> result = new HashSet<string>(areas.Where((key) => key.StartsWith(area + "/", StringComparison.Ordinal) &&
+        key.Substring(area.Length + 1).IndexOf('/') < 0), StringComparer.Ordinal);
+      lock (_PublicationGate) {
+        foreach (string file in _PendingVisibility.Keys) {
+          if (!file.StartsWith(area + "/", StringComparison.Ordinal)) { continue; }
+          int separator = file.IndexOf('/', area.Length + 1);
+          if (separator > 0 && file.IndexOf('/', separator + 1) < 0) { result.Add(file.Substring(0, separator)); }
+        }
+      }
+      return result.OrderBy((key) => key, StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>Lists all immediate record inventories for a table scan.
@@ -66,6 +109,7 @@ namespace System.Data.Fuse.JsonFileEngine {
       _Diagnostics.Add(DiagnosticCounters.Counter.ListingCalls);
       string[] files = _Repository.SearchFilesByAttribute(filter, AfsWellknownAttributeNames.FileFullName, int.MaxValue, 0);
       if (files == null) { throw new IOException("AFS batch inventory failed: " + area); }
+      files = this.MergeVisibleFiles(area, files, true);
       Dictionary<string, List<string>> groups = new Dictionary<string, List<string>>(StringComparer.Ordinal);
       string prefix = area + "/";
       foreach (string file in files) {
@@ -87,6 +131,15 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Reads a complete bounded version; failures never mean a missing entity.</summary>
     internal byte[] Read(string key) {
+      lock (_PublicationGate) {
+        byte[] pending;
+        if (_PendingVisibility.TryGetValue(key, out pending)) { return (byte[])pending.Clone(); }
+      }
+      return this.ReadProvider(key);
+    }
+
+    /// <summary>Reads provider bytes directly, bypassing local visibility state during recovery.</summary>
+    private byte[] ReadProvider(string key) {
       string otp;
       string mime;
       long size;
@@ -110,6 +163,31 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Publishes a new file without overwriting any previous version.</summary>
     internal void Publish(string key, byte[] bytes) {
+      if (bytes.Length == 0 || bytes.Length > _MaxBytes) { throw new InvalidDataException("Version exceeds configured size."); }
+      lock (_PublicationGate) {
+        if (_PendingBytes > _MaxPendingBytes - bytes.LongLength) {
+          throw new IOException("Local publication visibility budget exhausted; refresh provider listings before writing again.");
+        }
+        try {
+          this.PublishProvider(key, bytes);
+        } catch (IOException publicationError) {
+          // A lost response is not evidence that the file was never committed.
+          // Accept only the exact attempted immutable bytes, never a partial file.
+          try {
+            if (!this.ReadProvider(key).SequenceEqual(bytes)) {
+              throw new IOException("Attempted publication differs from provider content.");
+            }
+          } catch (IOException verificationError) {
+            throw new PublicationUncertainException(key, publicationError, verificationError);
+          }
+        }
+        _PendingVisibility.Add(key, (byte[])bytes.Clone());
+        _PendingBytes += bytes.LongLength;
+      }
+    }
+
+    /// <summary>Performs one immutable provider publication without retrying or overwriting.</summary>
+    private void PublishProvider(string key, byte[] bytes) {
       if (bytes.Length == 0 || bytes.Length > _MaxBytes) { throw new InvalidDataException("Version exceeds configured size."); }
       int separator = key.LastIndexOf('/');
       Dictionary<string, string> attributes = new Dictionary<string, string>();

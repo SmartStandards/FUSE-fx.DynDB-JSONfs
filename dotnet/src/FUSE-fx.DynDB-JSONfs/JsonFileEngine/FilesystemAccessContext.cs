@@ -23,10 +23,10 @@ namespace System.Data.Fuse.JsonFileEngine {
     private FilesystemUniversalRepository _Universal;
 
     /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
-    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192) {
+    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864) {
       if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
       if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
-      _Storage = new AfsVersionStorage(storage, maxVersionBytes, _Diagnostics, useBatchedInventory);
+      _Storage = new AfsVersionStorage(storage, maxVersionBytes, _Diagnostics, useBatchedInventory, maxPendingVisibilityBytes);
       _Resolved = new ResolvedRecordCache(resolvedCacheEntries, resolvedCacheBytes);
       _Predicates = new PredicateResultIndex(predicateIndexEntries);
       _Cache = new VersionCache(cacheEntries, cacheBytes, _Diagnostics);
