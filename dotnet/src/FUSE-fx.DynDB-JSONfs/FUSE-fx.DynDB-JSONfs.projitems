@@ -26,6 +26,7 @@
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\BulkMutationException.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\HistoryCompactionResult.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\WriteBehindJournal.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\SchemaCompatibilityGuard.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionGraph.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)JsonFileEngine\VersionedEntityStore.cs" />
   </ItemGroup>

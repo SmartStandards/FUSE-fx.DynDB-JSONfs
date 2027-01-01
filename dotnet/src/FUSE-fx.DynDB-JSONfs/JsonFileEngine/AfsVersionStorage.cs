@@ -28,6 +28,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     private Exception _LastFlushError;
     private long _NextAttempt;
     private bool _Closing;
+    private Action _PublicationGuard;
 
     /// <summary>Creates a path-key storage adapter.</summary>
     internal AfsVersionStorage(IAfsRepository repository, int maxBytes, DiagnosticCounters diagnostics, bool useBatchedInventory = false, long maxPendingBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, string databaseRoot = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000) {
@@ -228,8 +229,25 @@ namespace System.Data.Fuse.JsonFileEngine {
       }
     }
 
+    /// <summary>Installs the optional admission check before deferred work is triggered.</summary>
+    internal void SetPublicationGuard(Action guard) {
+      _PublicationGuard = guard;
+    }
+
+    /// <summary>Schema registration is always write-through, independent of record write mode.</summary>
+    internal void PublishSchema(string key, byte[] bytes) {
+      lock (_PublicationGate) {
+        this.EnsureOpen();
+        this.EnsureCapacity(bytes);
+        this.PublishVerified(key, bytes);
+        _PendingVisibility.Add(key, (byte[])bytes.Clone());
+        _PendingBytes += bytes.LongLength;
+      }
+    }
+
     /// <summary>Publishes a new file without overwriting any previous version.</summary>
     internal void Publish(string key, byte[] bytes) {
+      if (_PublicationGuard != null) { _PublicationGuard(); }
       lock (_PublicationGate) {
         this.EnsureOpen();
         if (_Closing) { throw new ObjectDisposedException(nameof(AfsVersionStorage)); }
@@ -304,6 +322,8 @@ namespace System.Data.Fuse.JsonFileEngine {
         this.RememberFlushFailure(ex);
       } catch (UnauthorizedAccessException ex) {
         this.RememberFlushFailure(ex);
+      } catch (SchemaCompatibilityException ex) {
+        this.RememberFlushFailure(ex);
       } catch (ObjectDisposedException) {
         // Closing the context may cancel a scheduled but not yet started batch.
       }
@@ -335,6 +355,7 @@ namespace System.Data.Fuse.JsonFileEngine {
     /// </summary>
     internal int FlushPendingWrites(int maximum) {
       if (maximum <= 0) { throw new ArgumentOutOfRangeException(nameof(maximum)); }
+      if (_PublicationGuard != null) { _PublicationGuard(); }
       lock (_PublicationGate) {
         this.EnsureOpen();
         int completed = 0;

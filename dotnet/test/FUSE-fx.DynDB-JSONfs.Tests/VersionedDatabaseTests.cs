@@ -559,6 +559,47 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       }
     }
 
+    /// <summary>Independent optional schema extensions coexist and merge without discarding unknown fields.</summary>
+    [TestMethod]
+    public void GuardedIndependentSchemaEvolution() {
+      SchemaRoot left = this.Schema(false);
+      left.Entities[0].Fields = left.Entities[0].Fields.Where((field) => field.Name != "Right").ToArray();
+      SchemaRoot right = this.Schema(false);
+      right.Entities[0].Fields = right.Entities[0].Fields.Where((field) => field.Name != "Left").ToArray();
+      foreach (FieldSchema field in left.Entities[0].Fields.Concat(right.Entities[0].Fields)) {
+        if (field.Name != "Id") { field.Required = false; }
+      }
+      SchemaRoot full = this.Schema(false);
+      foreach (FieldSchema field in full.Entities[0].Fields) {
+        if (field.Name != "Id") { field.Required = false; }
+      }
+      using (FilesystemAccessContext a = new FilesystemAccessContext(new AfsLocalRepository(_Root), left, guardSchemaEvolution: true))
+      using (FilesystemAccessContext b = new FilesystemAccessContext(new AfsLocalRepository(_Root), right, guardSchemaEvolution: true))
+      using (FilesystemAccessContext c = new FilesystemAccessContext(new AfsLocalRepository(_Root), full, guardSchemaEvolution: true)) {
+        FilesystemRepository<TestRecord, int> typed = a.Repo<TestRecord, int>();
+        IUniversalRepository native = b.UniversalRepo();
+        typed.TryAddEntity(new TestRecord { Id = 42, Left = "old" });
+        TestRecord original = typed.GetEntitiesByKey(new int[] { 42 })[0];
+        Dictionary<string, object> other = (Dictionary<string, object>)native.GetEntitiesByKey(nameof(TestRecord), new object[] { 42 })[0];
+        original.Left = "A";
+        other["Right"] = "B";
+        typed.TryUpdateEntity(original);
+        native.TryUpdateEntity(nameof(TestRecord), other);
+        TestRecord result = c.Repo<TestRecord, int>().GetEntitiesByKey(new int[] { 42 })[0];
+        Assert.AreEqual("A", result.Left);
+        Assert.AreEqual("B", result.Right);
+        a.ValidateSchemaCompatibility();
+        SchemaRoot incompatible = this.Schema(false);
+        incompatible.Entities[0].Fields.Single((field) => field.Name == "Left").Type = "Int32";
+        Assert.ThrowsException<SchemaCompatibilityException>(() =>
+          new FilesystemAccessContext(new AfsLocalRepository(_Root), incompatible, guardSchemaEvolution: true));
+        SchemaRoot required = this.Schema(false);
+        required.Entities[0].Fields.Single((field) => field.Name == "Right").Required = true;
+        Assert.ThrowsException<SchemaCompatibilityException>(() =>
+          new FilesystemAccessContext(new AfsLocalRepository(_Root), required, guardSchemaEvolution: true));
+      }
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {

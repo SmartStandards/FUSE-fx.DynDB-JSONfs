@@ -18,12 +18,14 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly SchemaRoot _Schema;
     private readonly string _Root;
     private readonly string _SchemaId;
+    private readonly SchemaRegistry _Registry;
+
     private readonly Dictionary<Type, object> _Repositories = new Dictionary<Type, object>();
     private readonly Dictionary<string, VersionedEntityStore> _Stores = new Dictionary<string, VersionedEntityStore>(StringComparer.Ordinal);
     private FilesystemUniversalRepository _Universal;
 
     /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
-    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000) {
+    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000, bool guardSchemaEvolution = false) {
       if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
       if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
       _Resolved = new ResolvedRecordCache(resolvedCacheEntries, resolvedCacheBytes);
@@ -34,7 +36,17 @@ namespace System.Data.Fuse.JsonFileEngine {
       _Schema = snapshot.ToObject<SchemaRoot>();
       _SchemaId = VersionCodec.Hash(VersionCodec.Canonical(snapshot).ToString(Formatting.None));
       _Storage = new AfsVersionStorage(storage, maxVersionBytes, _Diagnostics, useBatchedInventory, maxPendingVisibilityBytes, writeMode, journalDirectory, _Root, flushBatchSize, flushRetryDelayMilliseconds);
-      _Storage.TryTriggerFlush();
+      _Registry = new SchemaRegistry(_Storage, _Root);
+      try {
+        if (guardSchemaEvolution) {
+          this.RegisterSchema();
+          _Storage.SetPublicationGuard(() => _Registry.Check(_Schema));
+        }
+        _Storage.TryTriggerFlush();
+      } catch {
+        _Storage.Dispose();
+        throw;
+      }
     }
 
     /// <summary>Returns the number of deferred provider publications.</summary>
@@ -82,6 +94,7 @@ namespace System.Data.Fuse.JsonFileEngine {
 
     /// <summary>Persists the configured schema as an immutable version. Call during explicit database installation or schema registration.</summary>
     public void RegisterSchema() {
+      _Registry.Check(_Schema);
       string area = _Root + "/schemas/" + _SchemaId;
       JObject document = JObject.FromObject(_Schema);
       foreach (string file in _Storage.List(area)) {
@@ -92,7 +105,14 @@ namespace System.Data.Fuse.JsonFileEngine {
         return;
       }
       string name = DateTime.UtcNow.ToString("yyyyMMddTHHmmssfffffffZ", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N") + ".json";
-      _Storage.Publish(area + "/" + name, VersionCodec.Encode(document));
+      // Schema definitions must be visible before records refer to them, including deferred modes.
+      _Storage.PublishSchema(area + "/" + name, VersionCodec.Encode(document));
+      _Registry.Check(_Schema);
+    }
+
+    /// <summary>Checks all currently known immutable projections without changing the database.</summary>
+    public void ValidateSchemaCompatibility() {
+      _Registry.Check(_Schema);
     }
 
     /// <summary>Returns a detached copy of the active schema.</summary>
