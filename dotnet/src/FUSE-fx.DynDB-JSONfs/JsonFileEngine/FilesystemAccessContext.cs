@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data.ModelDescription;
 using System.IO.Abstraction;
+using System.IO;
 using System.Linq;
 using System.Globalization;
 using Newtonsoft.Json;
@@ -24,14 +25,46 @@ namespace System.Data.Fuse.JsonFileEngine {
     private readonly Dictionary<string, VersionedEntityStore> _Stores = new Dictionary<string, VersionedEntityStore>(StringComparer.Ordinal);
     private FilesystemUniversalRepository _Universal;
 
+    /// <summary>Opens a database in a local directory, mounted volume or UNC share.
+    /// Uses the original AFS local provider; no separate filesystem engine is created.
+    /// </summary>
+    public FilesystemAccessContext(string localRootPath, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000, bool guardSchemaEvolution = false)
+      : this(CreateLocalProvider(localRootPath), schema, databaseName, maxVersionBytes, cacheEntries, cacheBytes, resolvedCacheEntries, resolvedCacheBytes, useBatchedInventory, predicateIndexEntries, maxPendingVisibilityBytes, writeMode, journalDirectory, flushBatchSize, flushRetryDelayMilliseconds, guardSchemaEvolution) {
+    }
+
+    /// <summary>Opens a database below an explicit absolute provider-relative AFS directory.</summary>
+    public FilesystemAccessContext(IAfsRepository storage, string providerRootPath, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000, bool guardSchemaEvolution = false)
+      : this(storage, schema, databaseName, maxVersionBytes, cacheEntries, cacheBytes, resolvedCacheEntries, resolvedCacheBytes, useBatchedInventory, predicateIndexEntries, maxPendingVisibilityBytes, writeMode, journalDirectory, flushBatchSize, flushRetryDelayMilliseconds, guardSchemaEvolution, providerRootPath) {
+    }
+
+    /// <summary>Normalizes an OS directory and creates it when necessary.</summary>
+    private static IAfsRepository CreateLocalProvider(string localRootPath) {
+      if (string.IsNullOrWhiteSpace(localRootPath)) { throw new ArgumentException("Local root path required.", nameof(localRootPath)); }
+      string fullPath = Path.GetFullPath(localRootPath);
+      Directory.CreateDirectory(fullPath);
+      return new AfsLocalRepository(fullPath);
+    }
+
+    /// <summary>Normalizes a literal AFS directory without allowing traversal or wildcard filters.</summary>
+    private static string NormalizeProviderRoot(string rootPath) {
+      if (string.IsNullOrWhiteSpace(rootPath) || !rootPath.StartsWith("/", StringComparison.Ordinal)) {
+        throw new ArgumentException("Absolute AFS root path required.", nameof(rootPath));
+      }
+      if (rootPath.IndexOfAny(new char[] { '\\', '*', '?', '[', ']', '{', '}', '!', ':', '\\0' }) >= 0 ||
+          rootPath.Split('/').Any((segment) => segment == "." || segment == "..")) {
+        throw new ArgumentException("AFS root must be a literal directory without traversal.", nameof(rootPath));
+      }
+      return string.Join("/", rootPath.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries).Select((segment) => segment)).Insert(0, "/").TrimEnd('/');
+    }
+
     /// <summary>Opens a database with an explicitly supplied FUSE schema.</summary>
-    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000, bool guardSchemaEvolution = false) {
+    public FilesystemAccessContext(IAfsRepository storage, SchemaRoot schema, string databaseName = "jsondb", int maxVersionBytes = 16777216, int cacheEntries = 2048, long cacheBytes = 33554432, int resolvedCacheEntries = 1024, long resolvedCacheBytes = 16777216, bool useBatchedInventory = false, int predicateIndexEntries = 8192, long maxPendingVisibilityBytes = 67108864, DatabaseWriteMode writeMode = DatabaseWriteMode.WriteThrough, string journalDirectory = null, int flushBatchSize = 32, int flushRetryDelayMilliseconds = 5000, bool guardSchemaEvolution = false, string rootPath = "/") {
       if (schema == null) { throw new ArgumentNullException(nameof(schema)); }
       if (string.IsNullOrWhiteSpace(databaseName)) { throw new ArgumentException("Database name required.", nameof(databaseName)); }
       _Resolved = new ResolvedRecordCache(resolvedCacheEntries, resolvedCacheBytes);
       _Predicates = new PredicateResultIndex(predicateIndexEntries);
       _Cache = new VersionCache(cacheEntries, cacheBytes, _Diagnostics);
-      _Root = "/jsondb-" + VersionCodec.Hash(databaseName);
+      _Root = NormalizeProviderRoot(rootPath) + "/jsondb-" + VersionCodec.Hash(databaseName);
       JObject snapshot = JObject.FromObject(schema);
       _Schema = snapshot.ToObject<SchemaRoot>();
       _SchemaId = VersionCodec.Hash(VersionCodec.Canonical(snapshot).ToString(Formatting.None));

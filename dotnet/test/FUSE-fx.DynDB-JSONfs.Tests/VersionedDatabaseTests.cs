@@ -600,6 +600,23 @@ namespace System.Data.Fuse.JsonFileEngine.Tests {
       }
     }
 
+    /// <summary>Both startup overloads address the same physical database and isolate sibling roots.</summary>
+    [TestMethod]
+    public void LocalAndProviderRootOverloads() {
+      string directory = Path.Combine(_Root, "shared");
+      using (FilesystemAccessContext local = new FilesystemAccessContext(directory, this.Schema())) {
+        local.Repo<TestRecord, int>().TryAddEntity(new TestRecord { Id = 42, Left = "shared" });
+      }
+      IAfsRepository provider = new AfsLocalRepository(_Root);
+      using (FilesystemAccessContext scoped = new FilesystemAccessContext(provider, "/shared/", this.Schema())) {
+        Assert.AreEqual("shared", scoped.Repo<TestRecord, int>().GetEntitiesByKey(new int[] { 42 })[0].Left);
+      }
+      using (FilesystemAccessContext isolated = new FilesystemAccessContext(provider, "/other", this.Schema())) {
+        Assert.IsNull(isolated.Repo<TestRecord, int>().GetEntitiesByKey(new int[] { 42 })[0]);
+      }
+      Assert.ThrowsException<ArgumentException>(() => new FilesystemAccessContext(provider, "/../outside", this.Schema()));
+    }
+
     /// <summary>Verifies a torn version does not turn a record into a false absence.</summary>
     [TestMethod]
     public void DamagedVersionFailsClosed() {
